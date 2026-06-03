@@ -15,3 +15,7 @@ __pycache__/
 
 # Runtime logs
 arb_log.txt
+arb_rejects.txt
+arb_trades.txt
+settlements.txt
+settlement_pending.json

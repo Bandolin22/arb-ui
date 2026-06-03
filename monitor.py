@@ -3,6 +3,7 @@ BTC 15-minute market monitor — PolyMarket & Kalshi
 Usage: python monitor.py
 """
 
+import argparse
 import os
 import time
 from datetime import datetime, timezone
@@ -23,7 +24,11 @@ from rich.text import Text
 import clock
 import kalshi_client as kalshi_mod
 import polymarket_client as poly
+from arbitrage import ArbExecutor
 from divergence import DivergenceTracker
+from kalshi_orders import KalshiOrderClient
+from polymarket_orders import PolyOrderClient
+from settlement import SettlementTracker
 
 load_dotenv()
 
@@ -129,6 +134,26 @@ def _url_text(url: str, label: str) -> str:
     return f"[link={url}][dim]{label}[/dim][/link]"
 
 
+def _freshness(last_update: float) -> str:
+    """Show how long ago the price last ticked, so a static (illiquid) market
+    is distinguishable from a frozen (broken) feed."""
+    if not last_update:
+        return "[dim]no data[/dim]"
+    age = time.time() - last_update
+    if age < 10:
+        return f"[green]● live {age:.0f}s[/green]"
+    if age < 60:
+        return f"[yellow]● {age:.0f}s ago[/yellow]"
+    return f"[red]● stale {age:.0f}s[/red]"
+
+
+def _poly_bidask(m: Dict) -> str:
+    yb, ya = m.get("yes_bid"), m.get("yes_ask")
+    if yb is None or ya is None:
+        return "[dim]-[/dim]"
+    return f"{yb*100:.0f}¢ / {ya*100:.0f}¢"
+
+
 # ---------------------------------------------------------------------------
 # Table builder
 # ---------------------------------------------------------------------------
@@ -164,15 +189,16 @@ def _build_table(
         yes_p = m.get("yes_price")
         no_p  = m.get("no_price")
         url   = m.get("url", "")
-        cell  = f"{m.get('question','')[:50]}\n{_url_text(url, 'polymarket.com ↗')}" if url else m.get("question", "")[:50]
+        link  = f"{_url_text(url, 'polymarket.com ↗')}   {_freshness(m.get('last_update', 0))}"
+        cell  = f"{m.get('question','')[:50]}\n{link}"
 
         table.add_row(
             "[blue]PolyMarket[/blue]",
             cell,
             _pct(yes_p, bold=True),
             _pct(no_p),
-            "[dim]AMM[/dim]",
-            "[dim]-[/dim]",
+            _poly_bidask(m),                          # real YES book bid/ask
+            _spread_str(m.get("yes_bid"), m.get("yes_ask")),
             "[dim]-[/dim]",   # PolyMarket API does not expose the reference price
             _vol(m.get("volume")),
             _expiry(m.get("end_date", "")),
@@ -253,6 +279,8 @@ def _build_display(
     poly_markets:   List[Dict],
     kalshi_markets: List[Dict],
     tracker:        "DivergenceTracker",
+    executor=None,
+    settlement=None,
     error:          str = "",
 ) -> Group:
     table = _build_table(poly_markets, kalshi_markets, error)
@@ -291,6 +319,44 @@ def _build_display(
             padding=(0, 1),
         ))
 
+    # ── Arbitrage trades + why-skipped ───────────────────────────────────────
+    if executor is not None:
+        arb_text = Text()
+        if executor.log_lines:
+            for line in executor.log_lines[:6]:
+                arb_text.append(line + "\n", style="bold green")
+        else:
+            arb_text.append("No trades fired yet.\n", style="dim")
+
+        # Show WHY nothing is firing: last reason + a count summary.
+        if executor.last_reject:
+            arb_text.append(f"last skip: {executor.last_reject}\n", style="yellow")
+        if executor.reject_counts:
+            top = sorted(executor.reject_counts.items(), key=lambda x: -x[1])[:5]
+            summary = "   ".join(f"{r}:{n}" for r, n in top)
+            arb_text.append(f"skips → {summary}", style="dim")
+
+        parts.append(Panel(
+            arb_text,
+            title="[bold]Arbitrage Trades[/bold]  →  arb_trades.txt  (skips → arb_rejects.txt)",
+            border_style="green",
+            padding=(0, 1),
+        ))
+
+    # ── Settlement outcomes (realized P&L of fired pairs) ────────────────────
+    if settlement is not None and (settlement.log_lines or settlement.settled or settlement._pending):
+        s_text = Text()
+        s_text.append(settlement.summary_line() + "\n", style="bold cyan")
+        for line in settlement.log_lines[:6]:
+            style = "green" if "[WIN" in line else "red" if "[LOSS" in line else "dim"
+            s_text.append(line + "\n", style=style)
+        parts.append(Panel(
+            s_text,
+            title="[bold]Settlement Outcomes[/bold]  →  settlements.txt",
+            border_style="cyan",
+            padding=(0, 1),
+        ))
+
     return Group(*parts)
 
 
@@ -299,6 +365,14 @@ def _build_display(
 # ---------------------------------------------------------------------------
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="BTC 15m PolyMarket/Kalshi arbitrage monitor")
+    parser.add_argument("--live", action="store_true",
+                        help="Place REAL orders when arbitrage criteria are met "
+                             "(default: dry-run, no real money)")
+    parser.add_argument("--trade", action="store_true",
+                        help="Enable arbitrage execution (dry-run unless --live is also set)")
+    args = parser.parse_args()
+
     console.rule("[bold]BTC 15-Minute Arbitrage Monitor[/bold]")
 
     # Clock sync (runs every CLOCK_SYNC_EVERY seconds in the loop too)
@@ -311,6 +385,28 @@ def main() -> None:
         console.print("Kalshi key [green]OK[/green]")
     else:
         console.print("[dim]Kalshi key not set — public data only[/dim]")
+
+    # ── Order execution setup ─────────────────────────────────────────────────
+    executor = None
+    settlement = None
+    if args.trade or args.live:
+        dry = not args.live
+        poly_orders   = PolyOrderClient.from_env(dry_run=dry)
+        kalshi_orders = KalshiOrderClient.from_env(dry_run=dry)
+        settlement = SettlementTracker(
+            poly_fee=float(os.getenv("ARB_POLY_FEE", "0.0")),
+            kalshi_fee=float(os.getenv("ARB_KALSHI_FEE", "0.07")),
+        )
+        executor = ArbExecutor(poly_orders, kalshi_orders, dry_run=dry,
+                               settlement=settlement)
+        mode = "[bold red]LIVE — real orders[/bold red]" if args.live else "[yellow]DRY-RUN (simulated)[/yellow]"
+        size = (f"${executor.bet_usdc:.0f}/leg" if executor.bet_usdc > 0
+                else f"{executor.contracts} ct/leg")
+        console.print(f"Arbitrage execution: {mode}  "
+                      f"(edge≥{executor.edge*100:.0f}¢/ct, {size}, "
+                      f"max {executor.max_orders}/mkt, avoid {executor.avoid_min*100:.0f}–{executor.avoid_max*100:.0f}¢)")
+    else:
+        console.print("[dim]Arbitrage execution: OFF (monitor only). Use --trade to arm (dry-run), --live for real.[/dim]")
 
     # Market discovery
     console.print("Fetching markets...", end=" ")
@@ -343,12 +439,14 @@ def main() -> None:
     TICK             = 0.1
     DISCOVERY_EVERY  = 60
     VOL_EVERY        = 30   # refresh PolyMarket volume from Gamma REST
+    SETTLE_EVERY     = 30   # poll platform resolutions for fired pairs
 
     # Initial fetch already done above — start timers at max so the loop
     # doesn't immediately re-fetch and overwrite the WebSocket dict references.
     discovery_secs  = float(DISCOVERY_EVERY)
     clock_sync_secs = float(CLOCK_SYNC_EVERY)
     vol_secs        = 0.0   # refresh immediately on first tick
+    settle_secs     = float(SETTLE_EVERY)
 
     # True while the current window has expired and we are polling for the
     # next one. Prevents the expiry check from re-triggering a fetch every
@@ -423,25 +521,41 @@ def main() -> None:
                     poly.refresh_volumes(poly_markets)
                     vol_secs = VOL_EVERY
 
-                # Divergence detection — skip while a window rollover is in
-                # progress so we never compare mismatched windows.
-                if not rollover_pending:
-                    poly_yes   = poly_markets[0].get("yes_price") if poly_markets   else None
-                    kalshi_yes = kalshi_markets[0].get("yes_mid") if kalshi_markets else None
-                    tracker.update(poly_yes, kalshi_yes)
+                # Settle fired pairs whose windows have closed (every SETTLE_EVERY s)
+                if settlement is not None and settle_secs <= 0:
+                    settlement.poll()
+                    settle_secs = SETTLE_EVERY
 
-                live.update(_build_display(poly_markets, kalshi_markets, tracker, error))
+                # Divergence detection + arbitrage execution — skip while a
+                # window rollover is in progress (mismatched windows).
+                if not rollover_pending:
+                    poly_m   = poly_markets[0]   if poly_markets   else None
+                    kalshi_m = kalshi_markets[0] if kalshi_markets else None
+
+                    tracker.update(
+                        poly_m.get("yes_price") if poly_m else None,
+                        kalshi_m.get("yes_mid") if kalshi_m else None,
+                    )
+
+                    if executor is not None and not tracker.warming_up:
+                        opp = executor.evaluate(poly_m, kalshi_m)
+                        if opp is not None:
+                            executor.execute(opp, poly_m, kalshi_m)
+
+                live.update(_build_display(poly_markets, kalshi_markets, tracker, executor, settlement, error))
+
+                time.sleep(TICK)
+                discovery_secs  -= TICK
+                clock_sync_secs -= TICK
+                vol_secs        -= TICK
+                settle_secs     -= TICK
 
             except KeyboardInterrupt:
                 break
             except Exception as exc:
                 error = str(exc)
-                live.update(_build_display(poly_markets, kalshi_markets, tracker, error))
-
-            time.sleep(TICK)
-            discovery_secs  -= TICK
-            clock_sync_secs -= TICK
-            vol_secs        -= TICK
+                live.update(_build_display(poly_markets, kalshi_markets, tracker, executor, settlement, error))
+                time.sleep(TICK)
 
     poly_feed.stop()
     if kalshi_feed:

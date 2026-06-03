@@ -15,6 +15,7 @@ import asyncio
 import json
 import logging
 import threading
+import time
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional
 
@@ -193,9 +194,14 @@ class PolyMarketFeed:
         asks = msg.get("asks") or []
         bid  = max((float(b["price"]) for b in bids), default=None)
         ask  = min((float(a["price"]) for a in asks), default=None)
+        if bid is not None:
+            market[f"{side}_bid"] = round(bid, 4)
+        if ask is not None:
+            market[f"{side}_ask"] = round(ask, 4)   # executable price to BUY this side
         mid  = _midpoint(bid, ask, msg.get("last_trade_price"))
         if mid is not None:
             market[f"{side}_price"] = round(mid, 4)
+        market["last_update"] = time.time()
 
     def _on_tick(self, pc: dict, token_map: dict) -> None:
         entry = token_map.get(pc.get("asset_id", ""))
@@ -203,9 +209,13 @@ class PolyMarketFeed:
             return
         market, side = entry
 
-        # Update mid-price
+        # Update mid + executable bid/ask
         bb  = pc.get("best_bid")
         ba  = pc.get("best_ask")
+        if bb:
+            market[f"{side}_bid"] = round(float(bb), 4)
+        if ba:
+            market[f"{side}_ask"] = round(float(ba), 4)   # price to BUY this side
         mid = _midpoint(
             float(bb) if bb else None,
             float(ba) if ba else None,
@@ -213,6 +223,7 @@ class PolyMarketFeed:
         )
         if mid is not None:
             market[f"{side}_price"] = round(mid, 4)
+        market["last_update"] = time.time()
 
 
 # ---------------------------------------------------------------------------
@@ -335,8 +346,13 @@ def _parse_market(raw: Dict, event: Dict) -> Dict:
         "url":          f"{POLY_WEB}/{event_slug}" if event_slug else "",
         "yes_token_id": None,
         "no_token_id":  None,
-        "yes_price":    None,   # updated live by PolyMarketFeed
+        "yes_price":    None,   # mid, updated live by PolyMarketFeed
         "no_price":     None,
+        "yes_ask":      None,   # executable BUY price for Up,   live via WS
+        "no_ask":       None,   # executable BUY price for Down, live via WS
+        "yes_bid":      None,
+        "no_bid":       None,
+        "last_update":  0.0,   # epoch of last WS price update (freshness guard)
         "volume":       _to_float(raw.get("volume")),
         "end_date":     raw.get("endDate", ""),
     }
