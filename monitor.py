@@ -17,16 +17,14 @@ from rich.console import Console
 from rich.live import Live
 from rich.table import Table
 
-import btc_price
 import kalshi_client as kalshi_mod
 import polymarket_client as poly
 
 load_dotenv()
 
-console       = Console()
-ET            = ZoneInfo("America/New_York")
-REFRESH_INTERVAL = int(os.getenv("REFRESH_INTERVAL", "1"))
-MARKET_LIMIT     = int(os.getenv("MARKET_LIMIT", "5"))
+console      = Console()
+ET           = ZoneInfo("America/New_York")
+MARKET_LIMIT = int(os.getenv("MARKET_LIMIT", "5"))
 
 # ---------------------------------------------------------------------------
 # Clock sync  (re-run every CLOCK_SYNC_EVERY seconds)
@@ -131,14 +129,13 @@ def _url_text(url: str, label: str) -> str:
 def _build_table(
     poly_markets:   List[Dict],
     kalshi_markets: List[Dict],
-    btc_start:      Optional[float],
+    btc_ref:        Optional[float],
     error:          str = "",
 ) -> Table:
-    now    = datetime.now(ET).strftime("%I:%M:%S %p ET")
-    btc_now = btc_price.get()
+    now = datetime.now(ET).strftime("%I:%M:%S %p ET")
 
     table = Table(
-        title=f" BTC 15-Minute Monitor   {now}   refresh {REFRESH_INTERVAL}s ",
+        title=f" BTC 15-Minute Monitor   {now}   WebSocket ",
         box=box.ROUNDED,
         header_style="bold cyan",
         title_style="bold white on dark_blue",
@@ -152,9 +149,8 @@ def _build_table(
     table.add_column("NO (DOWN)%", justify="right", min_width=10)
     table.add_column("Bid / Ask",  justify="right", min_width=14)
     table.add_column("Spread",     justify="right", min_width=7)
-    table.add_column("BTC Start",  justify="right", min_width=12)
-    table.add_column("BTC Now",    justify="right", min_width=12)
-    table.add_column("Volume",     justify="right", min_width=8)
+    table.add_column("BTC Ref",    justify="right", min_width=12)
+    table.add_column("Volume",     justify="right", min_width=9)
     table.add_column("Expires In", min_width=20)
 
     # ── PolyMarket ────────────────────────────────────────────────────────────
@@ -171,8 +167,7 @@ def _build_table(
             _pct(no_p),
             "[dim]AMM[/dim]",
             "[dim]-[/dim]",
-            _usd(btc_start, 2),
-            _usd(btc_now, 2),
+            _usd(btc_ref, 2),
             _vol(m.get("volume")),
             _expiry(m.get("end_date", "")),
         )
@@ -204,8 +199,7 @@ def _build_table(
             _pct(no_p),
             bid_ask_str,
             _spread_str(bid, ask),
-            _usd(m.get("floor_strike"), 2),
-            _usd(btc_now, 2),
+            _usd(btc_ref, 2),
             _vol(m.get("volume")),
             _expiry(m.get("close_time", "")),
         )
@@ -214,7 +208,7 @@ def _build_table(
         table.add_row(
             "[dim]No live 15m markets[/dim]",
             "[dim]Waiting for next 15-minute boundary[/dim]",
-            "", "", "", "", "", "", "", "",
+            "", "", "", "", "", "", "",
         )
 
     if error:
@@ -242,17 +236,14 @@ def main() -> None:
     else:
         console.print("[dim]Kalshi key not set — public data only[/dim]")
 
-    # Initial BTC price
-    btc_price.refresh()
-
     # Market discovery
     console.print("Fetching markets...", end=" ")
     poly_markets   = poly.fetch_btc_15m_markets(limit=MARKET_LIMIT)
     kalshi_markets = kalshi.fetch_btc_15m_markets(limit=MARKET_LIMIT)
     console.print(f"[green]OK[/green]  (PolyMarket: {len(poly_markets)}, Kalshi: {len(kalshi_markets)})")
 
-    # BTC start price = Kalshi floor_strike (BRTI at window open)
-    btc_start: Optional[float] = next(
+    # BTC reference price = Kalshi floor_strike (BRTI at window open)
+    btc_ref: Optional[float] = next(
         (m.get("floor_strike") for m in kalshi_markets if m.get("floor_strike")), None
     )
 
@@ -269,62 +260,65 @@ def main() -> None:
     else:
         console.print(f"Kalshi     WebSocket [yellow]skipped[/yellow] (no key — using REST)")
 
-    console.print(f"Refresh: [bold]{REFRESH_INTERVAL}s[/bold]   Press [bold]Ctrl+C[/bold] to stop.\n")
+    console.print("Press [bold]Ctrl+C[/bold] to stop.\n")
 
-    discovery_tick  = 0
-    clock_sync_tick = 0
-    DISCOVERY_EVERY = 60
+    # Tick interval: how fast the display loop runs.
+    # WebSocket prices update async in background — display just re-renders memory.
+    # 0.1s = 10 fps display; BTC REST price throttled to every 2s separately.
+    TICK             = 0.1
+    DISCOVERY_EVERY  = 60
+
+    # Initial fetch already done above — start timers at max so the loop
+    # doesn't immediately re-fetch and overwrite the WebSocket dict references.
+    discovery_secs  = float(DISCOVERY_EVERY)
+    clock_sync_secs = float(CLOCK_SYNC_EVERY)
 
     error = ""
 
-    with Live(console=console, refresh_per_second=4, transient=False) as live:
+    with Live(console=console, refresh_per_second=10, transient=False) as live:
         while True:
             try:
                 error = ""
 
-                # Periodic clock re-sync (handles server time changes)
-                if clock_sync_tick <= 0:
+                # Clock re-sync (every CLOCK_SYNC_EVERY seconds)
+                if clock_sync_secs <= 0:
                     _sync_clock()
-                    clock_sync_tick = CLOCK_SYNC_EVERY
+                    clock_sync_secs = CLOCK_SYNC_EVERY
 
-                # Re-discover markets when window rolls over
-                if discovery_tick <= 0:
+                # Market re-discovery (every 60s — catches window rollover)
+                if discovery_secs <= 0:
                     new_poly = poly.fetch_btc_15m_markets(limit=MARKET_LIMIT)
                     if new_poly:
                         if [m["id"] for m in new_poly] != [m["id"] for m in poly_markets]:
                             poly_markets = new_poly
-                            feed.update_markets(poly_markets)
+                            poly_feed.update_markets(poly_markets)
 
                     new_kalshi = kalshi.fetch_btc_15m_markets(limit=MARKET_LIMIT)
                     if new_kalshi:
                         kalshi_markets = new_kalshi
-                        btc_start = next(
-                            (m.get("floor_strike") for m in kalshi_markets if m.get("floor_strike")), btc_start
+                        btc_ref = next(
+                            (m.get("floor_strike") for m in kalshi_markets if m.get("floor_strike")), btc_ref
                         )
                         if kalshi_feed:
                             kalshi_feed.update_markets(kalshi_markets)
 
-                    discovery_tick = DISCOVERY_EVERY
+                    discovery_secs = DISCOVERY_EVERY
 
-                # Kalshi: WebSocket feed updates prices automatically;
-                # fall back to REST polling only if feed unavailable
+                # Kalshi REST fallback (only if WebSocket unavailable)
                 if not kalshi_feed:
                     kalshi.refresh_prices(kalshi_markets)
 
-                # BTC spot price: refresh every tick
-                btc_price.refresh()
-
-                live.update(_build_table(poly_markets, kalshi_markets, btc_start, error))
+                live.update(_build_table(poly_markets, kalshi_markets, btc_ref, error))
 
             except KeyboardInterrupt:
                 break
             except Exception as exc:
                 error = str(exc)
-                live.update(_build_table(poly_markets, kalshi_markets, btc_start, error))
+                live.update(_build_table(poly_markets, kalshi_markets, btc_ref, error))
 
-            time.sleep(REFRESH_INTERVAL)
-            discovery_tick  -= REFRESH_INTERVAL
-            clock_sync_tick -= REFRESH_INTERVAL
+            time.sleep(TICK)
+            discovery_secs  -= TICK
+            clock_sync_secs -= TICK
 
     poly_feed.stop()
     if kalshi_feed:

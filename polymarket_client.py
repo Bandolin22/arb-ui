@@ -165,6 +165,8 @@ class PolyMarketFeed:
         if not entry:
             return
         market, side = entry
+
+        # Update mid-price
         bb  = pc.get("best_bid")
         ba  = pc.get("best_ask")
         mid = _midpoint(
@@ -174,6 +176,18 @@ class PolyMarketFeed:
         )
         if mid is not None:
             market[f"{side}_price"] = round(mid, 4)
+
+        # Accumulate volume from the YES/Up side only (each trade is double-counted
+        # across both tokens — count only one side to avoid doubling).
+        if side == "yes":
+            size = pc.get("size")
+            price = pc.get("price")
+            if size and price:
+                try:
+                    # PolyMarket volume is in USDC: size (shares) * $1/share total value
+                    market["volume"] = (market.get("volume") or 0) + float(size)
+                except (TypeError, ValueError):
+                    pass
 
 
 # ---------------------------------------------------------------------------

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import logging
 import os
 import threading
@@ -129,18 +130,16 @@ class KalshiFeed:
             "KALSHI-ACCESS-SIGNATURE": base64.b64encode(sig).decode(),
         }
 
-    def _ticker_map(self) -> dict:
-        """ticker string → market dict"""
-        return {m["ticker"]: m for m in self._markets if m.get("ticker")}
+    def _current_tickers(self) -> list:
+        return [m["ticker"] for m in self._markets if m.get("ticker")]
 
     async def _run(self) -> None:
         while not self._stop.is_set():
-            ticker_map = self._ticker_map()
-            if not ticker_map:
+            tickers = self._current_tickers()
+            if not tickers:
                 await asyncio.sleep(1)
                 continue
 
-            tickers = list(ticker_map.keys())
             sub_msg = {"id": 1, "cmd": "subscribe",
                        "params": {"channels": ["ticker"], "market_tickers": tickers}}
             try:
@@ -149,32 +148,35 @@ class KalshiFeed:
                     additional_headers=self._make_auth_headers(),
                     ping_interval=20, ping_timeout=10, open_timeout=15,
                 ) as ws:
-                    await ws.send(__import__("json").dumps(sub_msg))
+                    await ws.send(json.dumps(sub_msg))
                     log.debug(f"Kalshi WS subscribed: {tickers}")
 
                     async for raw in ws:
                         if self._stop.is_set():
                             return
 
-                        # Reconnect if markets changed
-                        if set(self._ticker_map()) != set(ticker_map):
+                        # Reconnect if the window rolled over (new tickers)
+                        if set(self._current_tickers()) != set(tickers):
                             break
 
                         try:
-                            msg = __import__("json").loads(raw)
+                            msg = json.loads(raw)
                         except Exception:
                             continue
 
                         if msg.get("type") == "ticker":
-                            self._on_ticker(msg.get("msg", {}), ticker_map)
+                            self._on_ticker(msg.get("msg", {}))
 
             except Exception as e:
                 if not self._stop.is_set():
                     log.warning(f"Kalshi WS error ({e}), reconnecting in 2s")
                     await asyncio.sleep(2)
 
-    def _on_ticker(self, data: dict, ticker_map: dict) -> None:
-        market = ticker_map.get(data.get("market_ticker", ""))
+    def _on_ticker(self, data: dict) -> None:
+        # Always look up the market from self._markets directly so that
+        # update_markets() swaps are reflected immediately — no stale refs.
+        ticker = data.get("market_ticker", "")
+        market = next((m for m in self._markets if m.get("ticker") == ticker), None)
         if not market:
             return
 
