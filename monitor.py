@@ -256,10 +256,19 @@ def main() -> None:
         (m.get("floor_strike") for m in kalshi_markets if m.get("floor_strike")), None
     )
 
-    # Start PolyMarket WebSocket feed
-    feed = poly.PolyMarketFeed(poly_markets)
-    feed.start()
+    # Start WebSocket feeds
+    poly_feed   = poly.PolyMarketFeed(poly_markets)
+    kalshi_feed = kalshi.make_feed(kalshi_markets)
+
+    poly_feed.start()
     console.print(f"PolyMarket WebSocket [green]started[/green]")
+
+    if kalshi_feed:
+        kalshi_feed.start()
+        console.print(f"Kalshi     WebSocket [green]started[/green]")
+    else:
+        console.print(f"Kalshi     WebSocket [yellow]skipped[/yellow] (no key — using REST)")
+
     console.print(f"Refresh: [bold]{REFRESH_INTERVAL}s[/bold]   Press [bold]Ctrl+C[/bold] to stop.\n")
 
     discovery_tick  = 0
@@ -292,11 +301,15 @@ def main() -> None:
                         btc_start = next(
                             (m.get("floor_strike") for m in kalshi_markets if m.get("floor_strike")), btc_start
                         )
+                        if kalshi_feed:
+                            kalshi_feed.update_markets(kalshi_markets)
 
                     discovery_tick = DISCOVERY_EVERY
 
-                # Kalshi: REST price refresh every tick
-                kalshi.refresh_prices(kalshi_markets)
+                # Kalshi: WebSocket feed updates prices automatically;
+                # fall back to REST polling only if feed unavailable
+                if not kalshi_feed:
+                    kalshi.refresh_prices(kalshi_markets)
 
                 # BTC spot price: refresh every tick
                 btc_price.refresh()
@@ -313,7 +326,9 @@ def main() -> None:
             discovery_tick  -= REFRESH_INTERVAL
             clock_sync_tick -= REFRESH_INTERVAL
 
-    feed.stop()
+    poly_feed.stop()
+    if kalshi_feed:
+        kalshi_feed.stop()
     console.print("\n[bold]Monitor stopped.[/bold]")
 
 

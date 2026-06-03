@@ -10,7 +10,7 @@ Auth (RSA private key) is stored for future order-placement use.
 RSA auth scheme:
   KALSHI-ACCESS-KEY        → key ID (UUID from Kalshi dashboard)
   KALSHI-ACCESS-TIMESTAMP  → Unix time in milliseconds (string)
-  KALSHI-ACCESS-SIGNATURE  → base64( RSA-SHA256-PKCS1v15( "{ts}{METHOD}{path}" ) )
+  KALSHI-ACCESS-SIGNATURE  → base64( RSA-PSS-SHA256( "{ts}{METHOD}{path}" ) )
   Path in the signed string = full path, e.g. "/trade-api/v2/portfolio/balance"
 
 .env keys:
@@ -23,20 +23,28 @@ Kalshi prices are integers representing cents (0–100).
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import logging
 import os
+import threading
 import time
 from typing import Dict, List, Optional
 from urllib.parse import urlparse
 
 import requests
+import websockets
 from requests.auth import AuthBase
 
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
+log = logging.getLogger("kalshi")
+
 KALSHI_BASE = "https://api.elections.kalshi.com/trade-api/v2"
+KALSHI_WS   = "wss://api.elections.kalshi.com/trade-api/ws/v2"
+KALSHI_WS_PATH = "/trade-api/ws/v2"
 
 # KXBTC15M — "BTC price up in next 15 mins?" — fifteen_min frequency, directly
 # comparable to PolyMarket's "Bitcoin Up or Down" updown-15m markets.
@@ -61,11 +69,135 @@ class _KalshiRSAAuth(AuthBase):
         ts_ms = str(int(time.time() * 1000))
         path = urlparse(r.url).path
         message = f"{ts_ms}{r.method.upper()}{path}".encode("utf-8")
-        sig = self._private_key.sign(message, padding.PKCS1v15(), hashes.SHA256())
+        sig = self._private_key.sign(
+            message,
+            padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.MAX_LENGTH),
+            hashes.SHA256(),
+        )
         r.headers["KALSHI-ACCESS-KEY"] = self._key_id
         r.headers["KALSHI-ACCESS-TIMESTAMP"] = ts_ms
         r.headers["KALSHI-ACCESS-SIGNATURE"] = base64.b64encode(sig).decode()
         return r
+
+
+# ---------------------------------------------------------------------------
+# WebSocket feed
+# ---------------------------------------------------------------------------
+
+class KalshiFeed:
+    """
+    Subscribes to the Kalshi WebSocket ticker channel and updates
+    market["yes_bid"] / market["yes_ask"] / market["yes_mid"] in real-time.
+
+    Requires a loaded private key (key_id + private_key object).
+    Reconnects automatically on disconnect.
+    """
+
+    def __init__(self, markets: List[Dict], key_id: str, private_key) -> None:
+        self._markets     = markets
+        self._key_id      = key_id
+        self._private_key = private_key
+        self._stop        = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+
+    def start(self) -> None:
+        self._stop.clear()
+        self._thread = threading.Thread(
+            target=lambda: asyncio.run(self._run()),
+            daemon=True, name="kalshi-ws",
+        )
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread:
+            self._thread.join(timeout=3)
+
+    def update_markets(self, markets: List[Dict]) -> None:
+        self._markets = markets
+
+    def _make_auth_headers(self) -> dict:
+        ts  = str(int(time.time() * 1000))
+        sig = self._private_key.sign(
+            f"{ts}GET{KALSHI_WS_PATH}".encode(),
+            padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.MAX_LENGTH),
+            hashes.SHA256(),
+        )
+        return {
+            "KALSHI-ACCESS-KEY":       self._key_id,
+            "KALSHI-ACCESS-TIMESTAMP": ts,
+            "KALSHI-ACCESS-SIGNATURE": base64.b64encode(sig).decode(),
+        }
+
+    def _ticker_map(self) -> dict:
+        """ticker string → market dict"""
+        return {m["ticker"]: m for m in self._markets if m.get("ticker")}
+
+    async def _run(self) -> None:
+        while not self._stop.is_set():
+            ticker_map = self._ticker_map()
+            if not ticker_map:
+                await asyncio.sleep(1)
+                continue
+
+            tickers = list(ticker_map.keys())
+            sub_msg = {"id": 1, "cmd": "subscribe",
+                       "params": {"channels": ["ticker"], "market_tickers": tickers}}
+            try:
+                async with websockets.connect(
+                    KALSHI_WS,
+                    additional_headers=self._make_auth_headers(),
+                    ping_interval=20, ping_timeout=10, open_timeout=15,
+                ) as ws:
+                    await ws.send(__import__("json").dumps(sub_msg))
+                    log.debug(f"Kalshi WS subscribed: {tickers}")
+
+                    async for raw in ws:
+                        if self._stop.is_set():
+                            return
+
+                        # Reconnect if markets changed
+                        if set(self._ticker_map()) != set(ticker_map):
+                            break
+
+                        try:
+                            msg = __import__("json").loads(raw)
+                        except Exception:
+                            continue
+
+                        if msg.get("type") == "ticker":
+                            self._on_ticker(msg.get("msg", {}), ticker_map)
+
+            except Exception as e:
+                if not self._stop.is_set():
+                    log.warning(f"Kalshi WS error ({e}), reconnecting in 2s")
+                    await asyncio.sleep(2)
+
+    def _on_ticker(self, data: dict, ticker_map: dict) -> None:
+        market = ticker_map.get(data.get("market_ticker", ""))
+        if not market:
+            return
+
+        bid_f = _parse_dollars(data.get("yes_bid_dollars"))
+        ask_f = _parse_dollars(data.get("yes_ask_dollars"))
+        last_f = _parse_dollars(data.get("price_dollars"))
+
+        if bid_f is not None:
+            market["yes_bid"] = bid_f
+        if ask_f is not None:
+            market["yes_ask"] = ask_f
+        if bid_f is not None and ask_f is not None:
+            market["yes_mid"] = round((bid_f + ask_f) / 2, 4)
+            market["spread"]  = round(ask_f - bid_f, 4)
+        if last_f is not None:
+            market["last_price"] = last_f
+
+        vol = data.get("volume_fp")
+        if vol is not None:
+            try:
+                market["volume"] = float(vol)
+            except (TypeError, ValueError):
+                pass
 
 
 # ---------------------------------------------------------------------------
@@ -76,11 +208,18 @@ class KalshiClient:
     def __init__(self) -> None:
         self._session = requests.Session()
         self._session.headers.update({"Accept": "application/json"})
-        # True once RSA key is loaded (key validity not verified against server)
-        self.key_loaded = False
+        self.key_loaded   = False
+        self._key_id:     Optional[str] = None
+        self._private_key = None          # exposed for KalshiFeed
+
+    def make_feed(self, markets: List[Dict]) -> Optional[KalshiFeed]:
+        """Return a KalshiFeed for the given markets, or None if key not loaded."""
+        if not self.key_loaded:
+            return None
+        return KalshiFeed(markets, self._key_id, self._private_key)
 
     # ------------------------------------------------------------------
-    # Auth setup (optional for market monitoring)
+    # Auth setup
     # ------------------------------------------------------------------
 
     def load_key(self, key_id: str, private_key_pem: bytes) -> bool:
@@ -88,7 +227,9 @@ class KalshiClient:
         try:
             private_key = load_pem_private_key(private_key_pem, password=None)
             self._session.auth = _KalshiRSAAuth(key_id, private_key)
-            self.key_loaded = True
+            self._key_id       = key_id
+            self._private_key  = private_key
+            self.key_loaded    = True
             return True
         except Exception as e:
             print(f"[kalshi] Failed to load private key: {e}")
