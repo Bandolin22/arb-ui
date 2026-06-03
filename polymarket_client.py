@@ -38,6 +38,33 @@ _session.headers.update({"User-Agent": "arb-monitor/1.0"})
 # Public API
 # ---------------------------------------------------------------------------
 
+def refresh_volumes(markets: List[Dict]) -> None:
+    """Re-fetch the running volume for each market from the Gamma API in-place.
+
+    Called periodically (every ~30 s) since PolyMarket's WebSocket does not
+    expose a reliable cumulative volume field — only per-trade sizes which
+    require error-prone accumulation.
+    """
+    for market in markets:
+        condition_id = market.get("id")
+        if not condition_id:
+            continue
+        try:
+            resp = _session.get(
+                f"{GAMMA_BASE}/markets",
+                params={"condition_ids": condition_id},
+                timeout=8,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            if data:
+                vol = _to_float(data[0].get("volume"))
+                if vol is not None:
+                    market["volume"] = vol
+        except Exception:
+            pass
+
+
 def fetch_btc_15m_markets(limit: int = 10) -> List[Dict]:
     """Return currently live BTC 15m updown markets (metadata + initial prices)."""
     markets = _fetch_by_exact_slug()
@@ -179,15 +206,6 @@ class PolyMarketFeed:
 
         # Accumulate volume from the YES/Up side only (each trade is double-counted
         # across both tokens — count only one side to avoid doubling).
-        if side == "yes":
-            size = pc.get("size")
-            price = pc.get("price")
-            if size and price:
-                try:
-                    # PolyMarket volume is in USDC: size (shares) * $1/share total value
-                    market["volume"] = (market.get("volume") or 0) + float(size)
-                except (TypeError, ValueError):
-                    pass
 
 
 # ---------------------------------------------------------------------------
@@ -312,6 +330,6 @@ def _parse_market(raw: Dict, event: Dict) -> Dict:
         "no_token_id":  None,
         "yes_price":    None,   # updated live by PolyMarketFeed
         "no_price":     None,
-        "volume":       raw.get("volume"),
+        "volume":       _to_float(raw.get("volume")),
         "end_date":     raw.get("endDate", ""),
     }

@@ -129,7 +129,6 @@ def _url_text(url: str, label: str) -> str:
 def _build_table(
     poly_markets:   List[Dict],
     kalshi_markets: List[Dict],
-    btc_ref:        Optional[float],
     error:          str = "",
 ) -> Table:
     now = datetime.now(ET).strftime("%I:%M:%S %p ET")
@@ -167,7 +166,7 @@ def _build_table(
             _pct(no_p),
             "[dim]AMM[/dim]",
             "[dim]-[/dim]",
-            _usd(btc_ref, 2),
+            "[dim]-[/dim]",   # PolyMarket API does not expose the reference price
             _vol(m.get("volume")),
             _expiry(m.get("end_date", "")),
         )
@@ -199,7 +198,7 @@ def _build_table(
             _pct(no_p),
             bid_ask_str,
             _spread_str(bid, ask),
-            _usd(btc_ref, 2),
+            _usd(m.get("floor_strike"), 2),   # Kalshi floor_strike = BRTI at window open
             _vol(m.get("volume")),
             _expiry(m.get("close_time", "")),
         )
@@ -242,10 +241,6 @@ def main() -> None:
     kalshi_markets = kalshi.fetch_btc_15m_markets(limit=MARKET_LIMIT)
     console.print(f"[green]OK[/green]  (PolyMarket: {len(poly_markets)}, Kalshi: {len(kalshi_markets)})")
 
-    # BTC reference price = Kalshi floor_strike (BRTI at window open)
-    btc_ref: Optional[float] = next(
-        (m.get("floor_strike") for m in kalshi_markets if m.get("floor_strike")), None
-    )
 
     # Start WebSocket feeds
     poly_feed   = poly.PolyMarketFeed(poly_markets)
@@ -267,11 +262,13 @@ def main() -> None:
     # 0.1s = 10 fps display; BTC REST price throttled to every 2s separately.
     TICK             = 0.1
     DISCOVERY_EVERY  = 60
+    VOL_EVERY        = 30   # refresh PolyMarket volume from Gamma REST
 
     # Initial fetch already done above — start timers at max so the loop
     # doesn't immediately re-fetch and overwrite the WebSocket dict references.
     discovery_secs  = float(DISCOVERY_EVERY)
     clock_sync_secs = float(CLOCK_SYNC_EVERY)
+    vol_secs        = 0.0   # refresh immediately on first tick
 
     error = ""
 
@@ -296,9 +293,6 @@ def main() -> None:
                     new_kalshi = kalshi.fetch_btc_15m_markets(limit=MARKET_LIMIT)
                     if new_kalshi:
                         kalshi_markets = new_kalshi
-                        btc_ref = next(
-                            (m.get("floor_strike") for m in kalshi_markets if m.get("floor_strike")), btc_ref
-                        )
                         if kalshi_feed:
                             kalshi_feed.update_markets(kalshi_markets)
 
@@ -308,17 +302,23 @@ def main() -> None:
                 if not kalshi_feed:
                     kalshi.refresh_prices(kalshi_markets)
 
-                live.update(_build_table(poly_markets, kalshi_markets, btc_ref, error))
+                # PolyMarket volume from Gamma REST (every VOL_EVERY seconds)
+                if vol_secs <= 0:
+                    poly.refresh_volumes(poly_markets)
+                    vol_secs = VOL_EVERY
+
+                live.update(_build_table(poly_markets, kalshi_markets, error))
 
             except KeyboardInterrupt:
                 break
             except Exception as exc:
                 error = str(exc)
-                live.update(_build_table(poly_markets, kalshi_markets, btc_ref, error))
+                live.update(_build_table(poly_markets, kalshi_markets, error))
 
             time.sleep(TICK)
             discovery_secs  -= TICK
             clock_sync_secs -= TICK
+            vol_secs        -= TICK
 
     poly_feed.stop()
     if kalshi_feed:
