@@ -14,11 +14,15 @@ import requests as _req
 from dotenv import load_dotenv
 from rich import box
 from rich.console import Console
+from rich.console import Group
 from rich.live import Live
+from rich.panel import Panel
 from rich.table import Table
+from rich.text import Text
 
 import kalshi_client as kalshi_mod
 import polymarket_client as poly
+from divergence import DivergenceTracker
 
 load_dotenv()
 
@@ -217,6 +221,47 @@ def _build_table(
 
 
 # ---------------------------------------------------------------------------
+# Display builder  (table + divergence alert + log)
+# ---------------------------------------------------------------------------
+
+def _build_display(
+    poly_markets:   List[Dict],
+    kalshi_markets: List[Dict],
+    tracker:        "DivergenceTracker",
+    error:          str = "",
+) -> Group:
+    table = _build_table(poly_markets, kalshi_markets, error)
+    parts = [table]
+
+    # ── Active alert ─────────────────────────────────────────────────────────
+    if tracker.is_active:
+        diff  = tracker.current_diff_pct
+        elap  = tracker.elapsed_secs
+        alert = Text()
+        alert.append("  ⚡ DIVERGENCE ACTIVE  ", style="bold black on yellow")
+        alert.append(f"  YES gap: {diff:.1f}%   ", style="bold yellow")
+        alert.append(f"  {tracker.direction}   ", style="yellow")
+        alert.append(f"  elapsed: {elap}s   ", style="yellow")
+        alert.append(f"  since: {tracker.start_str}", style="dim yellow")
+        parts.append(Panel(alert, border_style="yellow", padding=(0, 1)))
+
+    # ── Recent log ───────────────────────────────────────────────────────────
+    if tracker.log_lines:
+        log_text = Text()
+        for line in tracker.log_lines[:8]:
+            style = "bold white" if line.startswith("[OPEN]") else "dim white"
+            log_text.append(line + "\n", style=style)
+        parts.append(Panel(
+            log_text,
+            title="[bold]Divergence Log[/bold]",
+            border_style="dim",
+            padding=(0, 1),
+        ))
+
+    return Group(*parts)
+
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
@@ -255,6 +300,9 @@ def main() -> None:
     else:
         console.print(f"Kalshi     WebSocket [yellow]skipped[/yellow] (no key — using REST)")
 
+    # Divergence tracker — logs gaps ≥5% to arb_log.txt and shows on screen
+    tracker = DivergenceTracker(log_path="arb_log.txt", threshold_pct=4.0)
+    console.print(f"Divergence threshold: [bold]4.0%[/bold]  →  arb_log.txt")
     console.print("Press [bold]Ctrl+C[/bold] to stop.\n")
 
     # Tick interval: how fast the display loop runs.
@@ -307,13 +355,18 @@ def main() -> None:
                     poly.refresh_volumes(poly_markets)
                     vol_secs = VOL_EVERY
 
-                live.update(_build_table(poly_markets, kalshi_markets, error))
+                # Divergence detection
+                poly_yes   = poly_markets[0].get("yes_price")   if poly_markets   else None
+                kalshi_yes = kalshi_markets[0].get("yes_mid")    if kalshi_markets else None
+                tracker.update(poly_yes, kalshi_yes)
+
+                live.update(_build_display(poly_markets, kalshi_markets, tracker, error))
 
             except KeyboardInterrupt:
                 break
             except Exception as exc:
                 error = str(exc)
-                live.update(_build_table(poly_markets, kalshi_markets, error))
+                live.update(_build_display(poly_markets, kalshi_markets, tracker, error))
 
             time.sleep(TICK)
             discovery_secs  -= TICK
