@@ -164,12 +164,14 @@ class KalshiClient:
                 if resp.status_code == 200:
                     raw = resp.json().get("market", {})
                     updated = _parse_market(raw)
-                    m["yes_bid"]   = updated["yes_bid"]
-                    m["yes_ask"]   = updated["yes_ask"]
-                    m["yes_mid"]   = updated["yes_mid"]
-                    m["spread"]    = updated["spread"]
-                    m["last_price"] = updated["last_price"]
-                    m["volume"]    = updated["volume"]
+                    m["yes_bid"]     = updated["yes_bid"]
+                    m["yes_ask"]     = updated["yes_ask"]
+                    m["yes_mid"]     = updated["yes_mid"]
+                    m["spread"]      = updated["spread"]
+                    m["last_price"]  = updated["last_price"]
+                    m["volume"]      = updated["volume"]
+                    if updated.get("floor_strike") is not None:
+                        m["floor_strike"] = updated["floor_strike"]
             except requests.RequestException:
                 pass
 
@@ -243,6 +245,7 @@ def _parse_market(raw: Dict) -> Dict:
         "yes_mid": round((bid_f + ask_f) / 2, 4) if (bid_f is not None and ask_f is not None) else None,
         "last_price": last_f,
         "volume": volume,
-        "close_time": raw.get("close_time", ""),
-        "status": raw.get("status", ""),
+        "close_time":   raw.get("close_time", ""),
+        "status":       raw.get("status", ""),
+        "floor_strike": raw.get("floor_strike"),   # BTC reference price at window open
     }

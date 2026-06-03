@@ -1,40 +1,37 @@
 """
 PolyMarket API client — BTC 15-minute updown market monitoring.
 
-Price source:
-  Gamma API (gamma-api.polymarket.com) is used ONLY for market discovery
-  (event slug, condition ID, expiry). Its outcomePrices field is STALE and
-  must NOT be used for live price display.
+WebSocket message structure (no event_type field — detect by key presence):
+  Book snapshot : list or dict with  "asset_id" + "bids"/"asks"
+  Price change  : dict with          "price_changes"  (list of ticks)
 
-  Real-time prices come from the CLOB API (clob.polymarket.com):
-    GET /markets/{condition_id} → tokens[].price  (AMM mid-price, what the
-                                                    website shows)
-
-  The CLOB order-book bid/ask is intentionally ignored — PolyMarket routes
-  most volume through its AMM, leaving the limit-order book nearly empty with
-  extreme bid/ask spreads that do not represent the true market price.
-
-Discovery:
-  1. Exact slug:  btc-updown-15m-{window_start_unix}
-  2. Fallback:    tag_id=102127 + end_date window ±3 min around 15m boundary
+Each price_change tick contains: asset_id, best_bid, best_ask, price
+Mid = (best_bid + best_ask) / 2   →  same formula as risk_bot/market_monitor.py
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
-import requests
+import logging
+import threading
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
 
+import requests
+import websockets
+
+log = logging.getLogger("polymarket")
+
 GAMMA_BASE = "https://gamma-api.polymarket.com"
 CLOB_BASE  = "https://clob.polymarket.com"
+CLOB_WS    = "wss://ws-subscriptions-clob.polymarket.com/ws/market"
 POLY_WEB   = "https://polymarket.com/event"
 
 UPDOWN_TAG_ID = 102127
 
 _session = requests.Session()
 _session.headers.update({"User-Agent": "arb-monitor/1.0"})
-_session.mount("https://", requests.adapters.HTTPAdapter(pool_connections=4, pool_maxsize=4))
 
 
 # ---------------------------------------------------------------------------
@@ -42,47 +39,141 @@ _session.mount("https://", requests.adapters.HTTPAdapter(pool_connections=4, poo
 # ---------------------------------------------------------------------------
 
 def fetch_btc_15m_markets(limit: int = 10) -> List[Dict]:
-    """Return currently live BTC 15-minute updown markets (no prices yet).
-
-    Prices are populated separately by refresh_clob_prices().
-    """
+    """Return currently live BTC 15m updown markets (metadata + initial prices)."""
     markets = _fetch_by_exact_slug()
     if not markets:
         markets = _fetch_by_tag_window()
+    for m in markets[:limit]:
+        _populate_token_ids(m)   # one REST call per market to get token IDs + initial price
     return markets[:limit]
 
 
-def refresh_clob_prices(market: Dict) -> None:
-    """Fetch real-time UP and DOWN prices from the CLOB and update in-place.
+# ---------------------------------------------------------------------------
+# WebSocket price feed
+# ---------------------------------------------------------------------------
 
-    Uses GET /markets/{condition_id} which returns the AMM mid-price for each
-    token — identical to what polymarket.com displays.
+class PolyMarketFeed:
     """
-    condition_id = market.get("id")
-    if not condition_id:
-        return
+    Subscribes to the PolyMarket CLOB WebSocket and updates
+    market["yes_price"] / market["no_price"] in real-time.
 
-    try:
-        resp = _session.get(
-            f"{CLOB_BASE}/markets/{condition_id}",
-            headers={"Cache-Control": "no-cache"},
-            timeout=5,
+    Message format detected by key presence (no event_type field):
+      - dict/list with "asset_id" + "bids"/"asks"  → book snapshot
+      - dict        with "price_changes"            → price tick
+    """
+
+    def __init__(self, markets: List[Dict]) -> None:
+        self._markets = markets
+        self._stop    = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+
+    def start(self) -> None:
+        self._stop.clear()
+        self._thread = threading.Thread(
+            target=lambda: asyncio.run(self._run()),
+            daemon=True, name="poly-ws",
         )
-        resp.raise_for_status()
-        tokens: List[Dict] = resp.json().get("tokens", [])
-    except Exception:
-        return
+        self._thread.start()
 
-    up_tok   = next((t for t in tokens if t.get("outcome") == "Up"),   None)
-    down_tok = next((t for t in tokens if t.get("outcome") == "Down"), None)
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread:
+            self._thread.join(timeout=3)
 
-    if up_tok:
-        market["yes_price"] = _to_float(up_tok.get("price"))
-    if down_tok:
-        market["no_price"] = _to_float(down_tok.get("price"))
+    def update_markets(self, markets: List[Dict]) -> None:
+        """Swap in a new market list when the window rolls over."""
+        self._markets = markets
 
-    market["yes_token_id"]  = up_tok.get("token_id")   if up_tok   else None
-    market["no_token_id"]   = down_tok.get("token_id") if down_tok else None
+    # ── internals ────────────────────────────────────────────────────────────
+
+    def _token_map(self) -> dict:
+        """token_id → (market_dict, "yes"/"no")"""
+        tm: dict[str, tuple] = {}
+        for m in self._markets:
+            if m.get("yes_token_id"):
+                tm[m["yes_token_id"]] = (m, "yes")
+            if m.get("no_token_id"):
+                tm[m["no_token_id"]]  = (m, "no")
+        return tm
+
+    async def _run(self) -> None:
+        while not self._stop.is_set():
+            token_map = self._token_map()
+            if not token_map:
+                await asyncio.sleep(1)
+                continue
+
+            sub = json.dumps({
+                "assets_ids": list(token_map.keys()),
+                "type":       "price_change",
+            })
+
+            try:
+                async with websockets.connect(
+                    CLOB_WS, ping_interval=20, ping_timeout=10, open_timeout=15,
+                ) as ws:
+                    await ws.send(sub)
+                    log.debug(f"WS subscribed to {len(token_map)} tokens")
+
+                    async for raw in ws:
+                        if self._stop.is_set():
+                            return
+
+                        # Reconnect if the market window changed (new token IDs)
+                        if set(self._token_map()) != set(token_map):
+                            break
+
+                        try:
+                            payload = json.loads(raw)
+                        except json.JSONDecodeError:
+                            continue
+
+                        # Normalise: list or single dict → always a list
+                        msgs = payload if isinstance(payload, list) else [payload]
+
+                        for msg in msgs:
+                            if not isinstance(msg, dict):
+                                continue
+                            if "price_changes" in msg:
+                                # Price tick message
+                                for pc in msg["price_changes"]:
+                                    self._on_tick(pc, token_map)
+                            elif "asset_id" in msg and ("bids" in msg or "asks" in msg):
+                                # Book snapshot message
+                                self._on_book(msg, token_map)
+
+            except Exception as e:
+                if not self._stop.is_set():
+                    log.warning(f"WS error ({e}), reconnecting in 2s")
+                    await asyncio.sleep(2)
+
+    def _on_book(self, msg: dict, token_map: dict) -> None:
+        entry = token_map.get(msg.get("asset_id", ""))
+        if not entry:
+            return
+        market, side = entry
+        bids = msg.get("bids") or []
+        asks = msg.get("asks") or []
+        bid  = max((float(b["price"]) for b in bids), default=None)
+        ask  = min((float(a["price"]) for a in asks), default=None)
+        mid  = _midpoint(bid, ask, msg.get("last_trade_price"))
+        if mid is not None:
+            market[f"{side}_price"] = round(mid, 4)
+
+    def _on_tick(self, pc: dict, token_map: dict) -> None:
+        entry = token_map.get(pc.get("asset_id", ""))
+        if not entry:
+            return
+        market, side = entry
+        bb  = pc.get("best_bid")
+        ba  = pc.get("best_ask")
+        mid = _midpoint(
+            float(bb) if bb else None,
+            float(ba) if ba else None,
+            pc.get("price"),
+        )
+        if mid is not None:
+            market[f"{side}_price"] = round(mid, 4)
 
 
 # ---------------------------------------------------------------------------
@@ -99,39 +190,22 @@ def _next_15m_boundary() -> datetime:
 
 
 def _window_start_ts() -> int:
-    boundary = _next_15m_boundary()
-    return int((boundary - timedelta(minutes=15)).timestamp())
+    return int((_next_15m_boundary() - timedelta(minutes=15)).timestamp())
 
 
 def _fetch_by_exact_slug() -> List[Dict]:
-    ts   = _window_start_ts()
-    slug = f"btc-updown-15m-{ts}"
+    slug = f"btc-updown-15m-{_window_start_ts()}"
     try:
         resp = _session.get(f"{GAMMA_BASE}/events", params={"slug": slug}, timeout=10)
         resp.raise_for_status()
         data = resp.json()
     except Exception:
         return []
-
-    if not isinstance(data, list):
-        return []
-
-    markets = []
-    for event in data:
-        for raw in event.get("markets") or []:
-            m_slug = (raw.get("slug") or "").lower()
-            if "updown-15m-" not in m_slug or "btc" not in m_slug:
-                continue
-            if raw.get("active") is not True or raw.get("closed") is not False:
-                continue
-            markets.append(_parse_market(raw, event))
-    return markets
+    return _extract_markets(data if isinstance(data, list) else [])
 
 
 def _fetch_by_tag_window() -> List[Dict]:
     boundary = _next_15m_boundary()
-    end_min  = (boundary - timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    end_max  = (boundary + timedelta(minutes=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
     try:
         resp = _session.get(
             f"{GAMMA_BASE}/events",
@@ -140,8 +214,8 @@ def _fetch_by_tag_window() -> List[Dict]:
                 "related_tags": "true",
                 "active":       "true",
                 "closed":       "false",
-                "end_date_min": end_min,
-                "end_date_max": end_max,
+                "end_date_min": (boundary - timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "end_date_max": (boundary + timedelta(minutes=3)).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "limit":        20,
             },
             timeout=15,
@@ -150,25 +224,60 @@ def _fetch_by_tag_window() -> List[Dict]:
         data = resp.json()
     except Exception:
         return []
+    return _extract_markets(data if isinstance(data, list) else [])
 
-    if not isinstance(data, list):
-        return []
 
-    markets = []
-    for event in data:
+def _extract_markets(events: List[Dict]) -> List[Dict]:
+    out = []
+    for event in events:
         for raw in event.get("markets") or []:
-            m_slug = (raw.get("slug") or "").lower()
-            if "updown-15m-" not in m_slug or "btc" not in m_slug:
+            slug = (raw.get("slug") or "").lower()
+            if "updown-15m-" not in slug or "btc" not in slug:
                 continue
             if raw.get("active") is not True or raw.get("closed") is not False:
                 continue
-            markets.append(_parse_market(raw, event))
-    return markets
+            out.append(_parse_market(raw, event))
+    return out
+
+
+def _populate_token_ids(market: Dict) -> None:
+    """Call CLOB once to get token IDs and the initial AMM mid-price."""
+    cid = market.get("id")
+    if not cid or market.get("yes_token_id"):
+        return
+    try:
+        resp = _session.get(f"{CLOB_BASE}/markets/{cid}", timeout=8)
+        resp.raise_for_status()
+        tokens = resp.json().get("tokens", [])
+        for t in tokens:
+            outcome = t.get("outcome", "")
+            if outcome == "Up":
+                market["yes_token_id"] = t.get("token_id")
+                market["yes_price"]    = _to_float(t.get("price"))
+            elif outcome == "Down":
+                market["no_token_id"]  = t.get("token_id")
+                market["no_price"]     = _to_float(t.get("price"))
+    except Exception:
+        pass
 
 
 # ---------------------------------------------------------------------------
-# Internal helpers
+# Helpers
 # ---------------------------------------------------------------------------
+
+def _midpoint(bid: Optional[float], ask: Optional[float],
+              fallback=None) -> Optional[float]:
+    if bid is not None and ask is not None:
+        return (bid + ask) / 2
+    if bid is not None:
+        return bid
+    if ask is not None:
+        return ask
+    try:
+        return float(fallback) if fallback is not None else None
+    except (TypeError, ValueError):
+        return None
+
 
 def _to_float(value) -> Optional[float]:
     try:
@@ -184,13 +293,11 @@ def _parse_market(raw: Dict, event: Dict) -> Dict:
         "id":           raw.get("conditionId", ""),
         "question":     raw.get("question", ""),
         "event_slug":   event_slug,
-        "market_slug":  raw.get("slug", ""),
         "url":          f"{POLY_WEB}/{event_slug}" if event_slug else "",
-        # Prices are NOT read from Gamma (stale). Populated by refresh_clob_prices().
-        "yes_price":    None,   # UP  token AMM price
-        "no_price":     None,   # DOWN token AMM price
         "yes_token_id": None,
         "no_token_id":  None,
+        "yes_price":    None,   # updated live by PolyMarketFeed
+        "no_price":     None,
         "volume":       raw.get("volume"),
         "end_date":     raw.get("endDate", ""),
     }
