@@ -145,6 +145,34 @@ class KalshiClient:
     def fetch_btc_markets(self, limit: int = 10) -> List[Dict]:
         return self.fetch_btc_15m_markets(limit)
 
+    def refresh_prices(self, markets: List[Dict]) -> None:
+        """Re-fetch current bid/ask for each known market in-place.
+
+        Calls GET /markets/{ticker} individually so each request is minimal.
+        Intended to run every tick (1 s) for real-time prices.
+        """
+        for m in markets:
+            ticker = m.get("ticker")
+            if not ticker:
+                continue
+            try:
+                resp = self._session.get(
+                    f"{KALSHI_BASE}/markets/{ticker}",
+                    headers={"Cache-Control": "no-cache"},
+                    timeout=5,
+                )
+                if resp.status_code == 200:
+                    raw = resp.json().get("market", {})
+                    updated = _parse_market(raw)
+                    m["yes_bid"]   = updated["yes_bid"]
+                    m["yes_ask"]   = updated["yes_ask"]
+                    m["yes_mid"]   = updated["yes_mid"]
+                    m["spread"]    = updated["spread"]
+                    m["last_price"] = updated["last_price"]
+                    m["volume"]    = updated["volume"]
+            except requests.RequestException:
+                pass
+
     def _fetch_series(self, series_ticker: str, limit: int) -> List[Dict]:
         try:
             resp = self._session.get(

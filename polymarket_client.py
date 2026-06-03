@@ -63,7 +63,11 @@ def refresh_clob_prices(market: Dict) -> None:
         return
 
     try:
-        resp = _session.get(f"{CLOB_BASE}/markets/{condition_id}", timeout=8)
+        resp = _session.get(
+            f"{CLOB_BASE}/markets/{condition_id}",
+            headers={"Cache-Control": "no-cache"},
+            timeout=5,
+        )
         resp.raise_for_status()
         tokens: List[Dict] = resp.json().get("tokens", [])
     except Exception:

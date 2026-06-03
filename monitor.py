@@ -14,9 +14,48 @@ from rich import box
 from rich.console import Console
 from rich.live import Live
 from rich.table import Table
-from rich.text import Text
 
 ET = ZoneInfo("America/New_York")
+
+# ---------------------------------------------------------------------------
+# Clock synchronisation
+# ---------------------------------------------------------------------------
+# The local system clock may drift from real UTC. We measure the offset once
+# at startup by reading the server Date header, then apply it everywhere we
+# compute "time remaining" so the countdown matches the actual market expiry.
+
+_clock_offset_secs: float = 0.0  # local_utc + offset = real_utc
+
+
+def _sync_clock() -> None:
+    """Set _clock_offset_secs by comparing the server Date header to local time."""
+    global _clock_offset_secs
+    try:
+        import requests as _req
+        from email.utils import parsedate_to_datetime
+        r = _req.get(
+            "https://api.elections.kalshi.com/trade-api/v2/markets",
+            params={"limit": 1},
+            timeout=5,
+        )
+        server_date = r.headers.get("Date", "")
+        if server_date:
+            server_utc = parsedate_to_datetime(server_date).astimezone(timezone.utc)
+            local_utc  = datetime.now(timezone.utc)
+            _clock_offset_secs = (server_utc - local_utc).total_seconds()
+            console.print(
+                f"Clock sync: local is [bold]{_clock_offset_secs:+.1f}s[/bold] "
+                f"vs server — applying correction."
+            )
+    except Exception:
+        pass
+
+
+def _now_utc() -> datetime:
+    """Return the current UTC time corrected for local clock drift."""
+    return datetime.now(timezone.utc) + __import__("datetime").timedelta(
+        seconds=_clock_offset_secs
+    )
 
 import polymarket_client as poly
 import kalshi_client as kalshi_mod
@@ -76,7 +115,7 @@ def _expiry(date_str: str) -> str:
         return "[dim]-[/dim]"
     try:
         dt   = datetime.fromisoformat(date_str.replace("Z", "+00:00"))
-        secs = int((dt - datetime.now(timezone.utc)).total_seconds())
+        secs = int((dt - _now_utc()).total_seconds())
         et   = dt.astimezone(ET).strftime("%-I:%M %p")   # e.g. "10:45 PM"
         if secs < 0:
             return f"[dim]expired ({et} ET)[/dim]"
@@ -133,8 +172,6 @@ def _build_table(
         # PolyMarket uses AMM mid-price; no real bid/ask to show
         bid_ask = "[dim]AMM[/dim]"
         spread  = "[dim]-[/dim]"
-
-        name_line = Text(m.get("question", "")[:55], no_wrap=False)
 
         url = m.get("url", "")
         url_line = _url_text(url, "polymarket.com ↗") if url else ""
@@ -213,31 +250,39 @@ def main() -> None:
     else:
         console.print("[dim]Kalshi key not configured — market data fetched publicly[/dim]")
 
+    _sync_clock()
     console.print(f"Refresh: [bold]{REFRESH_INTERVAL}s[/bold]   Markets per platform: [bold]{MARKET_LIMIT}[/bold]")
     console.print("Press [bold]Ctrl+C[/bold] to stop.\n")
 
-    # Cache the market list — refresh every ~30s to avoid hammering Gamma
-    poly_markets: List[Dict] = []
+    # Market metadata (slugs, tickers, expiry) — only changes at each 15m window.
+    # Re-discover every 60 s so a new window is picked up quickly after rollover.
+    poly_markets:   List[Dict] = []
     kalshi_markets: List[Dict] = []
     discovery_tick = 0
-    DISCOVERY_EVERY = 30  # seconds between market list refreshes
+    DISCOVERY_EVERY = 60
 
     error = ""
 
-    with Live(console=console, refresh_per_second=2, transient=False) as live:
+    with Live(console=console, refresh_per_second=4, transient=False) as live:
         while True:
             try:
                 error = ""
 
-                # Refresh market list every DISCOVERY_EVERY seconds
+                # ── Discovery (metadata) ──────────────────────────────────────
                 if discovery_tick <= 0:
-                    poly_markets   = poly.fetch_btc_15m_markets(limit=MARKET_LIMIT)
-                    kalshi_markets = kalshi.fetch_btc_15m_markets(limit=MARKET_LIMIT)
+                    new_poly   = poly.fetch_btc_15m_markets(limit=MARKET_LIMIT)
+                    new_kalshi = kalshi.fetch_btc_15m_markets(limit=MARKET_LIMIT)
+                    if new_poly:
+                        poly_markets = new_poly
+                    if new_kalshi:
+                        kalshi_markets = new_kalshi
                     discovery_tick = DISCOVERY_EVERY
 
-                # Refresh prices every tick (real-time CLOB prices)
+                # ── Price refresh (every tick, no HTTP cache) ─────────────────
                 for m in poly_markets:
                     poly.refresh_clob_prices(m)
+
+                kalshi.refresh_prices(kalshi_markets)
 
                 live.update(_build_table(poly_markets, kalshi_markets, error))
 
