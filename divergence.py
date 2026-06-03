@@ -9,12 +9,22 @@ Log file format (arb_log.txt):
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import List, Optional
 from zoneinfo import ZoneInfo
 
+import clock
+
 ET = ZoneInfo("America/New_York")
 THRESHOLD_PCT: float = 4.0   # percentage points (configurable)
+
+
+def _now_utc() -> datetime:
+    return clock.now_utc()
+
+
+def _now_et_str() -> str:
+    return clock.now_utc().astimezone(ET).strftime("%Y-%m-%d %I:%M:%S %p ET")
 
 
 class DivergenceTracker:
@@ -23,7 +33,8 @@ class DivergenceTracker:
                  warmup_secs: int = 10) -> None:
         self.log_path      = log_path
         self._threshold    = threshold_pct / 100.0
-        self._ready_after  = datetime.now(timezone.utc).timestamp() + warmup_secs
+        self._warmup_secs  = warmup_secs
+        self._ready_after  = _now_utc().timestamp() + warmup_secs
 
         self._active       = False
         self._start_utc:   Optional[datetime] = None
@@ -37,7 +48,17 @@ class DivergenceTracker:
 
     @property
     def warming_up(self) -> bool:
-        return datetime.now(timezone.utc).timestamp() < self._ready_after
+        return _now_utc().timestamp() < self._ready_after
+
+    def reset_warmup(self) -> None:
+        """Restart the warmup window (called when a new market window loads).
+
+        If a divergence is currently open it is closed first, since the new
+        window's prices are unrelated to the old window's.
+        """
+        if self._active:
+            self._close_divergence()
+        self._ready_after = _now_utc().timestamp() + self._warmup_secs
 
     # -------------------------------------------------------------------------
 
@@ -55,8 +76,8 @@ class DivergenceTracker:
         diff = abs(poly_yes - kalshi_yes)
         self._current_diff = diff
 
-        now_utc = datetime.now(timezone.utc)
-        now_str = datetime.now(ET).strftime("%Y-%m-%d %I:%M:%S %p ET")
+        now_utc = _now_utc()
+        now_str = _now_et_str()
 
         if diff >= self._threshold:
             direction = "Poly > Kalshi" if poly_yes > kalshi_yes else "Kalshi > Poly"
@@ -98,7 +119,7 @@ class DivergenceTracker:
     def elapsed_secs(self) -> int:
         if not self._active or self._start_utc is None:
             return 0
-        return int((datetime.now(timezone.utc) - self._start_utc).total_seconds())
+        return int((_now_utc() - self._start_utc).total_seconds())
 
     @property
     def start_str(self) -> str:
@@ -113,9 +134,9 @@ class DivergenceTracker:
     def _close_divergence(self, now_utc: Optional[datetime] = None,
                           now_str: Optional[str] = None) -> None:
         if now_utc is None:
-            now_utc = datetime.now(timezone.utc)
+            now_utc = _now_utc()
         if now_str is None:
-            now_str = datetime.now(ET).strftime("%Y-%m-%d %I:%M:%S %p ET")
+            now_str = _now_et_str()
 
         duration = int((now_utc - self._start_utc).total_seconds()) if self._start_utc else 0
 

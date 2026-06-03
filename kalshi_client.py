@@ -18,7 +18,8 @@ RSA auth scheme:
   KALSHI_PRIVATE_KEY_PATH   path to PKCS#8 or PKCS#1 PEM file  (preferred)
   KALSHI_PRIVATE_KEY        PEM inline — use \\n for line breaks  (fallback)
 
-Kalshi prices are integers representing cents (0–100).
+Prices: the current API returns *_dollars string fields (e.g. "0.0100" = 1¢
+probability). Legacy integer-cent fields are handled as a fallback.
 """
 
 from __future__ import annotations
@@ -29,7 +30,6 @@ import json
 import logging
 import os
 import threading
-import time
 from typing import Dict, List, Optional
 from urllib.parse import urlparse
 
@@ -40,6 +40,8 @@ from requests.auth import AuthBase
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
+
+import clock
 
 log = logging.getLogger("kalshi")
 
@@ -67,7 +69,7 @@ class _KalshiRSAAuth(AuthBase):
         self._private_key = private_key
 
     def __call__(self, r: requests.PreparedRequest) -> requests.PreparedRequest:
-        ts_ms = str(int(time.time() * 1000))
+        ts_ms = str(clock.time_ms())   # drift-corrected
         path = urlparse(r.url).path
         message = f"{ts_ms}{r.method.upper()}{path}".encode("utf-8")
         sig = self._private_key.sign(
@@ -118,7 +120,7 @@ class KalshiFeed:
         self._markets = markets
 
     def _make_auth_headers(self) -> dict:
-        ts  = str(int(time.time() * 1000))
+        ts  = str(clock.time_ms())   # drift-corrected
         sig = self._private_key.sign(
             f"{ts}GET{KALSHI_WS_PATH}".encode(),
             padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.MAX_LENGTH),
@@ -180,19 +182,24 @@ class KalshiFeed:
         if not market:
             return
 
-        bid_f = _parse_dollars(data.get("yes_bid_dollars"))
-        ask_f = _parse_dollars(data.get("yes_ask_dollars"))
+        bid_f  = _parse_dollars(data.get("yes_bid_dollars"))
+        ask_f  = _parse_dollars(data.get("yes_ask_dollars"))
         last_f = _parse_dollars(data.get("price_dollars"))
 
         if bid_f is not None:
             market["yes_bid"] = bid_f
         if ask_f is not None:
             market["yes_ask"] = ask_f
-        if bid_f is not None and ask_f is not None:
-            market["yes_mid"] = round((bid_f + ask_f) / 2, 4)
-            market["spread"]  = round(ask_f - bid_f, 4)
         if last_f is not None:
             market["last_price"] = last_f
+
+        # Recompute mid/spread from the market's CURRENT bid/ask, not just the
+        # fields in this message — a ticker update may carry only one side.
+        cur_bid = market.get("yes_bid")
+        cur_ask = market.get("yes_ask")
+        if cur_bid is not None and cur_ask is not None:
+            market["yes_mid"] = round((cur_bid + cur_ask) / 2, 4)
+            market["spread"]  = round(cur_ask - cur_bid, 4)
 
         vol = data.get("volume_fp")
         if vol is not None:

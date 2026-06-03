@@ -15,11 +15,13 @@ import asyncio
 import json
 import logging
 import threading
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Dict, List, Optional
 
 import requests
 import websockets
+
+import clock
 
 log = logging.getLogger("polymarket")
 
@@ -204,16 +206,13 @@ class PolyMarketFeed:
         if mid is not None:
             market[f"{side}_price"] = round(mid, 4)
 
-        # Accumulate volume from the YES/Up side only (each trade is double-counted
-        # across both tokens — count only one side to avoid doubling).
-
 
 # ---------------------------------------------------------------------------
 # Discovery helpers
 # ---------------------------------------------------------------------------
 
 def _next_15m_boundary() -> datetime:
-    now    = datetime.now(timezone.utc)
+    now    = clock.now_utc()   # drift-corrected
     minute = ((now.minute // 15) + 1) * 15
     base   = now.replace(second=0, microsecond=0)
     if minute >= 60:

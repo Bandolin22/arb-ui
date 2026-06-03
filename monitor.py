@@ -5,7 +5,7 @@ Usage: python monitor.py
 
 import os
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Dict, List, Optional
 from zoneinfo import ZoneInfo
@@ -20,6 +20,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
+import clock
 import kalshi_client as kalshi_mod
 import polymarket_client as poly
 from divergence import DivergenceTracker
@@ -33,13 +34,15 @@ MARKET_LIMIT = int(os.getenv("MARKET_LIMIT", "5"))
 # ---------------------------------------------------------------------------
 # Clock sync  (re-run every CLOCK_SYNC_EVERY seconds)
 # ---------------------------------------------------------------------------
-_clock_offset_secs: float = 0.0
 CLOCK_SYNC_EVERY = 300   # re-sync every 5 minutes
 
 
 def _sync_clock() -> None:
-    """Measure local-clock drift vs Kalshi server Date header and cache offset."""
-    global _clock_offset_secs
+    """Measure local-clock drift vs Kalshi server Date header; share via clock module.
+
+    The offset is applied to Kalshi auth timestamps and 15m window math so the
+    app keeps working even when the host system clock is wrong.
+    """
     try:
         r = _req.get(
             "https://api.elections.kalshi.com/trade-api/v2/markets",
@@ -49,13 +52,13 @@ def _sync_clock() -> None:
         if server_date:
             server_utc = parsedate_to_datetime(server_date).astimezone(timezone.utc)
             local_utc  = datetime.now(timezone.utc)
-            _clock_offset_secs = (server_utc - local_utc).total_seconds()
+            clock.set_offset((server_utc - local_utc).total_seconds())
     except Exception:
         pass
 
 
 def _now_utc() -> datetime:
-    return datetime.now(timezone.utc) + timedelta(seconds=_clock_offset_secs)
+    return clock.now_utc()
 
 
 # ---------------------------------------------------------------------------
@@ -135,7 +138,7 @@ def _build_table(
     kalshi_markets: List[Dict],
     error:          str = "",
 ) -> Table:
-    now = datetime.now(ET).strftime("%I:%M:%S %p ET")
+    now = clock.now_utc().astimezone(ET).strftime("%I:%M:%S %p ET")
 
     table = Table(
         title=f" BTC 15-Minute Monitor   {now}   WebSocket ",
@@ -221,6 +224,28 @@ def _build_table(
 
 
 # ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def _any_expired(markets: List[Dict], time_key: str) -> bool:
+    """Return True if every market in the list has passed its expiry time."""
+    if not markets:
+        return True
+    now = _now_utc()
+    for m in markets:
+        t = m.get(time_key, "")
+        if not t:
+            continue
+        try:
+            dt = datetime.fromisoformat(t.replace("Z", "+00:00"))
+            if dt >= now:
+                return False   # at least one market still live
+        except Exception:
+            pass
+    return True   # all expired (or no valid times)
+
+
+# ---------------------------------------------------------------------------
 # Display builder  (table + divergence alert + log)
 # ---------------------------------------------------------------------------
 
@@ -279,8 +304,7 @@ def main() -> None:
     # Clock sync (runs every CLOCK_SYNC_EVERY seconds in the loop too)
     console.print("Syncing clock...", end=" ")
     _sync_clock()
-    offset_str = f"{_clock_offset_secs:+.1f}s" if _clock_offset_secs else "0.0s"
-    console.print(f"[green]OK[/green]  (local offset vs server: {offset_str})")
+    console.print(f"[green]OK[/green]  (local offset vs server: {clock.get_offset():+.1f}s)")
 
     kalshi = kalshi_mod.KalshiClient.from_env()
     if kalshi.key_loaded:
@@ -308,14 +332,14 @@ def main() -> None:
     else:
         console.print(f"Kalshi     WebSocket [yellow]skipped[/yellow] (no key — using REST)")
 
-    # Divergence tracker — logs gaps ≥5% to arb_log.txt and shows on screen
+    # Divergence tracker — logs gaps ≥4% to arb_log.txt and shows on screen
     tracker = DivergenceTracker(log_path="arb_log.txt", threshold_pct=4.0)
     console.print(f"Divergence threshold: [bold]4.0%[/bold]  →  arb_log.txt")
     console.print("Press [bold]Ctrl+C[/bold] to stop.\n")
 
     # Tick interval: how fast the display loop runs.
     # WebSocket prices update async in background — display just re-renders memory.
-    # 0.1s = 10 fps display; BTC REST price throttled to every 2s separately.
+    # 0.1s = 10 fps display.
     TICK             = 0.1
     DISCOVERY_EVERY  = 60
     VOL_EVERY        = 30   # refresh PolyMarket volume from Gamma REST
@@ -325,6 +349,12 @@ def main() -> None:
     discovery_secs  = float(DISCOVERY_EVERY)
     clock_sync_secs = float(CLOCK_SYNC_EVERY)
     vol_secs        = 0.0   # refresh immediately on first tick
+
+    # True while the current window has expired and we are polling for the
+    # next one. Prevents the expiry check from re-triggering a fetch every
+    # tick (which would hammer the API until the new window is published).
+    rollover_pending = False
+    ROLLOVER_RETRY   = 3.0   # seconds between polls while waiting for new window
 
     error = ""
 
@@ -338,21 +368,51 @@ def main() -> None:
                     _sync_clock()
                     clock_sync_secs = CLOCK_SYNC_EVERY
 
-                # Market re-discovery (every 60s — catches window rollover)
-                if discovery_secs <= 0:
-                    new_poly = poly.fetch_btc_15m_markets(limit=MARKET_LIMIT)
-                    if new_poly:
-                        if [m["id"] for m in new_poly] != [m["id"] for m in poly_markets]:
-                            poly_markets = new_poly
-                            poly_feed.update_markets(poly_markets)
+                # Detect window expiry. On the first tick after a window closes,
+                # trigger an immediate re-discovery. The rollover_pending flag
+                # stops this from re-firing every tick while we wait for the new
+                # window — the retry cadence below handles that instead.
+                if not rollover_pending:
+                    if (_any_expired(poly_markets,   "end_date") or
+                            _any_expired(kalshi_markets, "close_time")):
+                        rollover_pending = True
+                        discovery_secs   = 0
+                        # Pause divergence tracking until BOTH platforms have
+                        # rolled to the new window — comparing a new window's
+                        # price against the old window's would be a false signal.
+                        tracker.reset_warmup()   # also closes any open divergence
 
+                # Market re-discovery (every 60s normally; immediately on expiry)
+                if discovery_secs <= 0:
+                    new_poly   = poly.fetch_btc_15m_markets(limit=MARKET_LIMIT)
                     new_kalshi = kalshi.fetch_btc_15m_markets(limit=MARKET_LIMIT)
-                    if new_kalshi:
+
+                    poly_changed = bool(new_poly) and \
+                        [m["id"] for m in new_poly] != [m["id"] for m in poly_markets]
+                    kalshi_changed = bool(new_kalshi) and \
+                        [m["ticker"] for m in new_kalshi] != [m["ticker"] for m in kalshi_markets]
+
+                    if poly_changed:
+                        poly_markets = new_poly
+                        poly_feed.update_markets(poly_markets)
+                    if kalshi_changed:
                         kalshi_markets = new_kalshi
                         if kalshi_feed:
                             kalshi_feed.update_markets(kalshi_markets)
 
-                    discovery_secs = DISCOVERY_EVERY
+                    if rollover_pending:
+                        # We only leave rollover mode once the live window is no
+                        # longer expired (i.e. a genuinely new window is loaded).
+                        still_expired = (_any_expired(poly_markets,   "end_date") or
+                                         _any_expired(kalshi_markets, "close_time"))
+                        if not still_expired:
+                            rollover_pending = False
+                            discovery_secs   = DISCOVERY_EVERY
+                            tracker.reset_warmup()   # fresh warmup for new window
+                        else:
+                            discovery_secs = ROLLOVER_RETRY   # poll again shortly
+                    else:
+                        discovery_secs = DISCOVERY_EVERY
 
                 # Kalshi REST fallback (only if WebSocket unavailable)
                 if not kalshi_feed:
@@ -363,10 +423,12 @@ def main() -> None:
                     poly.refresh_volumes(poly_markets)
                     vol_secs = VOL_EVERY
 
-                # Divergence detection
-                poly_yes   = poly_markets[0].get("yes_price")   if poly_markets   else None
-                kalshi_yes = kalshi_markets[0].get("yes_mid")    if kalshi_markets else None
-                tracker.update(poly_yes, kalshi_yes)
+                # Divergence detection — skip while a window rollover is in
+                # progress so we never compare mismatched windows.
+                if not rollover_pending:
+                    poly_yes   = poly_markets[0].get("yes_price") if poly_markets   else None
+                    kalshi_yes = kalshi_markets[0].get("yes_mid") if kalshi_markets else None
+                    tracker.update(poly_yes, kalshi_yes)
 
                 live.update(_build_display(poly_markets, kalshi_markets, tracker, error))
 
