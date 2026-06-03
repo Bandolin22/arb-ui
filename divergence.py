@@ -19,24 +19,34 @@ THRESHOLD_PCT: float = 4.0   # percentage points (configurable)
 
 class DivergenceTracker:
     def __init__(self, log_path: str = "arb_log.txt",
-                 threshold_pct: float = THRESHOLD_PCT) -> None:
+                 threshold_pct: float = THRESHOLD_PCT,
+                 warmup_secs: int = 10) -> None:
         self.log_path      = log_path
-        self._threshold    = threshold_pct / 100.0  # store as 0-1
+        self._threshold    = threshold_pct / 100.0
+        self._ready_after  = datetime.now(timezone.utc).timestamp() + warmup_secs
 
         self._active       = False
         self._start_utc:   Optional[datetime] = None
         self._start_str:   Optional[str]      = None
         self._peak_diff:   float = 0.0
         self._current_diff: float = 0.0
-        self._direction:   str   = ""   # "Poly > Kalshi" or "Kalshi > Poly"
+        self._direction:   str   = ""
 
         # Recent log lines (newest first) — used for screen display
         self.log_lines: List[str] = []
+
+    @property
+    def warming_up(self) -> bool:
+        return datetime.now(timezone.utc).timestamp() < self._ready_after
 
     # -------------------------------------------------------------------------
 
     def update(self, poly_yes: Optional[float], kalshi_yes: Optional[float]) -> None:
         """Call on every display tick with current YES prices (0-1 scale)."""
+        # Skip tracking until WebSocket feeds have had time to stabilise.
+        if self.warming_up:
+            return
+
         if poly_yes is None or kalshi_yes is None:
             if self._active:
                 self._close_divergence()

@@ -233,8 +233,16 @@ def _build_display(
     table = _build_table(poly_markets, kalshi_markets, error)
     parts = [table]
 
+    # ── Warmup notice ────────────────────────────────────────────────────────
+    if tracker.warming_up:
+        parts.append(Panel(
+            Text("  Warming up — waiting for WebSocket prices to stabilise before tracking divergences…",
+                 style="dim"),
+            border_style="dim", padding=(0, 1),
+        ))
+
     # ── Active alert ─────────────────────────────────────────────────────────
-    if tracker.is_active:
+    elif tracker.is_active:
         diff  = tracker.current_diff_pct
         elap  = tracker.elapsed_secs
         alert = Text()
