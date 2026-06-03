@@ -144,13 +144,19 @@ class PolyMarketFeed:
                     await ws.send(sub)
                     log.debug(f"WS subscribed to {len(token_map)} tokens")
 
-                    async for raw in ws:
-                        if self._stop.is_set():
-                            return
-
+                    # Poll recv() with a timeout rather than `async for`, so the
+                    # token-change check below still runs even if the current
+                    # market goes silent (otherwise we'd block forever and never
+                    # resubscribe to the next window).
+                    while not self._stop.is_set():
                         # Reconnect if the market window changed (new token IDs)
                         if set(self._token_map()) != set(token_map):
                             break
+
+                        try:
+                            raw = await asyncio.wait_for(ws.recv(), timeout=2.0)
+                        except asyncio.TimeoutError:
+                            continue   # no message — loop back to re-check tokens
 
                         try:
                             payload = json.loads(raw)
@@ -170,6 +176,8 @@ class PolyMarketFeed:
                             elif "asset_id" in msg and ("bids" in msg or "asks" in msg):
                                 # Book snapshot message
                                 self._on_book(msg, token_map)
+                    else:
+                        return   # stop requested
 
             except Exception as e:
                 if not self._stop.is_set():

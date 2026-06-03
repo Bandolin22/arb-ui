@@ -153,13 +153,19 @@ class KalshiFeed:
                     await ws.send(json.dumps(sub_msg))
                     log.debug(f"Kalshi WS subscribed: {tickers}")
 
-                    async for raw in ws:
-                        if self._stop.is_set():
-                            return
-
+                    # Poll recv() with a timeout rather than `async for`, so the
+                    # ticker-change check below still runs even when the current
+                    # market goes silent after settling (otherwise we'd block
+                    # forever and never resubscribe to the next window).
+                    while not self._stop.is_set():
                         # Reconnect if the window rolled over (new tickers)
                         if set(self._current_tickers()) != set(tickers):
                             break
+
+                        try:
+                            raw = await asyncio.wait_for(ws.recv(), timeout=2.0)
+                        except asyncio.TimeoutError:
+                            continue   # no message — loop back to re-check tickers
 
                         try:
                             msg = json.loads(raw)
@@ -168,6 +174,8 @@ class KalshiFeed:
 
                         if msg.get("type") == "ticker":
                             self._on_ticker(msg.get("msg", {}))
+                    else:
+                        return   # stop requested
 
             except Exception as e:
                 if not self._stop.is_set():
