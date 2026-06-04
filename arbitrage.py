@@ -66,6 +66,7 @@ class Opportunity:
     edge: float                       # 1 − W  (guaranteed profit per contract)
     lead: Leg = None
     cover: Leg = None
+    direction: str = ""               # "PY_KN" (PolyYES+KalshiNO) | "PN_KY"
 
 
 class ArbExecutor:
@@ -80,9 +81,16 @@ class ArbExecutor:
         self.edge        = float(os.getenv("ARB_EDGE", "0.05"))           # min 1−W
         self.contracts   = int(os.getenv("ARB_CONTRACTS", "5"))           # hedge size (contracts)
         self.bet_usdc    = float(os.getenv("ARB_BET_USDC", "0"))          # if >0, size by $ instead
-        # Which leg is the "lead": auto = larger ask (cover = cheaper leg = the
-        # sizing anchor, so both legs clear $1); or force poly / kalshi as lead.
+        # Which leg is the "lead": auto/higher = larger ask, lower = smaller ask,
+        # both/symmetric = no hierarchy (equal +EV legs), poly/kalshi = force one,
+        # box = two-sided lock (enter both directions over time → risk-free).
         self.lead_mode   = os.getenv("ARB_LEAD", "auto").strip().lower()
+        self.symmetric   = self.lead_mode in ("both", "symmetric")
+        self.box_mode    = self.lead_mode == "box"
+        # Max one-sided contracts to hold open before requiring the box to be
+        # completed (caps directional risk while waiting for the gap to reverse).
+        self.box_max_open = int(os.getenv("ARB_BOX_MAX_OPEN", str(self.contracts)))
+        self._box: dict = {}   # window key → {"PY_KN": contracts, "PN_KY": contracts}
         self.slippage    = float(os.getenv("ARB_SLIPPAGE", "0.04"))       # price = ask + this
         self.poly_fee    = float(os.getenv("ARB_POLY_FEE", "0.0"))        # ~0 on Polymarket
         self.kalshi_fee  = float(os.getenv("ARB_KALSHI_FEE", str(TAKER_RATE)))
@@ -105,7 +113,8 @@ class ArbExecutor:
         self._reject_log_ts: dict = {}      # reason → last time logged (throttle)
         # Reasons that mean "would have been an arb but a guard blocked it".
         self._near_miss = {"avoid_band", "illiquid_poly", "illiquid_kalshi",
-                           "stale", "near_expiry", "just_opened", "max_orders"}
+                           "stale", "near_expiry", "just_opened", "max_orders",
+                           "box_full"}
 
     def _reject(self, reason: str, detail: str = "") -> None:
         self.last_reject = f"{reason}" + (f" ({detail})" if detail else "")
@@ -144,11 +153,13 @@ class ArbExecutor:
         # on the higher-YES platform. (Which leg is lead vs cover is decided
         # later by ARB_LEAD — it only affects sizing/labeling, not the trade.)
         if poly_yes_mid <= kalshi_yes_mid:
+            direction = "PY_KN"   # Poly YES + Kalshi NO
             yes_leg = Leg("", "poly", "yes", poly_yes_ask,
                           token_id=poly.get("yes_token_id", ""), fee=self.poly_fee)
             no_leg  = Leg("", "kalshi", "no", kalshi_no_ask,
                           ticker=kalshi.get("ticker", ""), fee=self.kalshi_fee)
         else:
+            direction = "PN_KY"   # Poly NO + Kalshi YES
             yes_leg = Leg("", "kalshi", "yes", kalshi_yes_ask,
                           ticker=kalshi.get("ticker", ""), fee=self.kalshi_fee)
             no_leg  = Leg("", "poly", "no", poly_no_ask,
@@ -180,22 +191,44 @@ class ArbExecutor:
 
         if not self._timing_ok(poly, kalshi):
             return self._reject(self._timing_reason)
-        if self._entries(poly, kalshi) >= self.max_orders:
+
+        if self.box_mode:
+            # Box mode: exposure is capped by ARB_BOX_MAX_OPEN (not max_orders,
+            # which would block the 2nd-direction entry that completes a box).
+            # If this direction only EXTENDS one-sided exposure and we're at the
+            # cap, wait for the gap to reverse instead of piling on risk.
+            box = self._box.get(self._key(poly, kalshi), {"PY_KN": 0, "PN_KY": 0})
+            opp_dir = "PN_KY" if direction == "PY_KN" else "PY_KN"
+            net_exposed = box[direction] - box[opp_dir]
+            if net_exposed >= self.box_max_open:
+                return self._reject("box_full", f"{direction} exposed {net_exposed}")
+        elif self._entries(poly, kalshi) >= self.max_orders:
             return self._reject("max_orders")
 
         lead, cover = self._assign_lead_cover(yes_leg, no_leg)
         self.last_reject = ""   # a real, enterable opportunity
-        return Opportunity(W=W, edge=edge, lead=lead, cover=cover)
+        return Opportunity(W=W, edge=edge, lead=lead, cover=cover, direction=direction)
 
     def _assign_lead_cover(self, yes_leg: Leg, no_leg: Leg):
-        """Pick lead/cover per ARB_LEAD. Cover is always the sizing anchor."""
-        if self.lead_mode == "poly":
-            lead = yes_leg if yes_leg.platform == "poly" else no_leg
-            cover = no_leg if yes_leg.platform == "poly" else yes_leg
-        elif self.lead_mode == "kalshi":
-            lead = yes_leg if yes_leg.platform == "kalshi" else no_leg
-            cover = no_leg if yes_leg.platform == "kalshi" else yes_leg
-        else:  # auto: lead = the larger ask, cover = the cheaper leg
+        """Pick lead/cover per ARB_LEAD. Cover is always the sizing anchor.
+
+          higher / auto    : lead = higher-ask leg → cover = cheaper leg, so the
+                             $1 anchor is on the cheaper side and BOTH legs clear $1.
+          lower            : lead = lower-ask leg  → cover = pricier leg; the cheap
+                             lead leg can fall below $1 (Poly's $1-min then bumps it).
+          both / symmetric : no lead/cover hierarchy — equal contracts on both legs,
+                             sized off the cheaper leg so BOTH clear $1. Each leg is
+                             an equal, individually +EV position (same hedge trade).
+          poly / kalshi    : force that platform to be the lead.
+        """
+        m = self.lead_mode
+        if m == "poly":
+            lead, cover = (yes_leg, no_leg) if yes_leg.platform == "poly" else (no_leg, yes_leg)
+        elif m == "kalshi":
+            lead, cover = (yes_leg, no_leg) if yes_leg.platform == "kalshi" else (no_leg, yes_leg)
+        elif m == "lower":
+            lead, cover = (yes_leg, no_leg) if yes_leg.ask <= no_leg.ask else (no_leg, yes_leg)
+        else:  # "auto" / "higher" / "both" / "symmetric": anchor the cheaper leg
             lead, cover = (yes_leg, no_leg) if yes_leg.ask >= no_leg.ask else (no_leg, yes_leg)
         lead.role, cover.role = "lead", "cover"
         return lead, cover
@@ -216,14 +249,25 @@ class ArbExecutor:
         poly_leg   = opp.lead if opp.lead.platform == "poly" else opp.cover
         kalshi_leg = opp.cover if opp.lead.platform == "poly" else opp.lead
 
-        # Size by USDC budget on the COVER (hedge) leg if set, else fixed
-        # contracts. In auto mode the cover is the cheaper leg, so anchoring on
-        # it keeps BOTH legs ≥ the $1 platform minimum. ceil() so the cover
-        # never rounds below the requested amount.
-        if self.bet_usdc > 0:
-            qty = max(1, math.ceil(self.bet_usdc / opp.cover.ask))
+        # Sizing.
+        base_qty = self._base_qty(opp)
+        box_action = ""
+        if self.box_mode:
+            box = self._box.setdefault(key, {"PY_KN": 0, "PN_KY": 0})
+            opp_dir = "PN_KY" if opp.direction == "PY_KN" else "PY_KN"
+            net_opp = box[opp_dir] - box[opp.direction]   # outstanding opposite exposure
+            if net_opp > 0:
+                # Gap reversed → COMPLETE the box: match the outstanding opposite
+                # side exactly so the pair nets to a guaranteed $2 payout.
+                qty = net_opp
+                box_action = "complete"
+            else:
+                # Open new exposure, but never let a single open exceed the cap.
+                headroom = self.box_max_open - (-net_opp)   # cap − current one-sided exposure
+                qty = max(1, min(base_qty, headroom))
+                box_action = "open"
         else:
-            qty = self.contracts
+            qty = base_qty
 
         # 1) PolyMarket FIRST (FOK — fills fully or not at all)
         poly_res, poly_filled = self._place_leg(poly_leg, qty)
@@ -238,8 +282,17 @@ class ArbExecutor:
             kalshi_ok = False
         kalshi_status = kalshi_res.get("status", "?")
 
+        # Update the box tally only when the pair actually went on (both legs).
+        box_note = ""
+        if self.box_mode and poly_filled > 0 and kalshi_ok:
+            box[opp.direction] += poly_filled
+            boxed   = min(box["PY_KN"], box["PN_KY"])
+            exposed = abs(box["PY_KN"] - box["PN_KY"])
+            box_note = (f"box [{box_action}]: boxed={boxed} (risk-free)  "
+                        f"exposed={exposed} ({'PY_KN' if box['PY_KN']>box['PN_KY'] else 'PN_KY'})")
+
         self._record_entry(trade_id, coin, opp, qty,
-                           poly_res, kalshi_res)
+                           poly_res, kalshi_res, box_note)
 
         # Only a fully-hedged pair (both legs on) goes to settlement P&L.
         if self._settlement is not None and poly_filled > 0 and kalshi_ok:
@@ -250,6 +303,13 @@ class ArbExecutor:
             )
         return {"poly": poly_res, "kalshi": kalshi_res, "filled": poly_filled,
                 "trade_id": trade_id}
+
+    def _base_qty(self, opp: Opportunity) -> int:
+        """Default contract count: from the USDC budget on the (cheaper) cover
+        leg if ARB_BET_USDC is set, else the fixed ARB_CONTRACTS."""
+        if self.bet_usdc > 0:
+            return max(1, math.ceil(self.bet_usdc / opp.cover.ask))
+        return self.contracts
 
     # ------------------------------------------------------------------
     def _place_leg(self, leg: Leg, qty: int) -> tuple:
@@ -303,7 +363,8 @@ class ArbExecutor:
         return self._orders_by_window.get(self._key(poly, kalshi), 0)
 
     def _record_entry(self, trade_id: str, coin: str, opp: Opportunity,
-                      qty: int, poly_res: Dict, kalshi_res: Dict) -> None:
+                      qty: int, poly_res: Dict, kalshi_res: Dict,
+                      box_note: str = "") -> None:
         ts = clock.now_utc().astimezone(ET).strftime("%Y-%m-%d %I:%M:%S %p ET")
         kalshi_leg = opp.lead if opp.lead.platform == "kalshi" else opp.cover
         fee  = estimate_fee_cents(int(round(kalshi_leg.ask * 100)), qty) / 100.0
@@ -319,18 +380,23 @@ class ArbExecutor:
             err = res.get("error") or res.get("response")
             return f"  — {str(err)[:200]}" if err else ""
 
+        # Symmetric mode labels both legs equally ("leg") instead of lead/cover.
+        l_lbl, c_lbl = ("leg ", "leg ") if self.symmetric else ("lead ", "cover")
         line = (
-            f"[ENTRY #{trade_id}] {ts} | {coin} | qty={qty}\n"
-            f"    lead  = {opp.lead.platform}.{opp.lead.side} @ {opp.lead.ask:.2f}"
-            f"   cover = {opp.cover.platform}.{opp.cover.side} @ {opp.cover.ask:.2f}"
+            f"[ENTRY #{trade_id}] {ts} | {coin} | qty={qty}"
+            f"{'  (symmetric — both legs +EV)' if self.symmetric else ''}\n"
+            f"    {l_lbl} = {opp.lead.platform}.{opp.lead.side} @ {opp.lead.ask:.2f}"
+            f"   {c_lbl} = {opp.cover.platform}.{opp.cover.side} @ {opp.cover.ask:.2f}"
             f"   (W={opp.W:.3f} edge={opp.edge*100:+.1f}¢/ct)\n"
             f"    poly:   {mark(poly_status)} {poly_status}{detail(poly_res)}\n"
             f"    kalshi: {mark(kalshi_status)} {kalshi_status}{detail(kalshi_res)}\n"
             f"    cost ≈ ${cost:.2f}  →  payout $1.00/ct if both windows agree"
+            + (f"\n    {box_note}" if box_note else "")
         )
         self.log_lines.insert(0, f"[ENTRY #{trade_id}] {coin} q{qty} "
                                  f"poly={mark(poly_status)} kalshi={mark(kalshi_status)} "
-                                 f"cost≈${cost:.2f}")
+                                 f"cost≈${cost:.2f}"
+                                 + (f"  | {box_note}" if box_note else ""))
         self.log_lines = self.log_lines[:30]
         try:
             with open("arb_trades.txt", "a", encoding="utf-8") as f:

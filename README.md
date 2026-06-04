@@ -136,7 +136,8 @@ the same direction** — the single most important feasibility metric (see below
 |---|---|---|
 | `ARB_COINS` | Coins to monitor/trade | `btc,eth,sol` |
 | `ARB_DIVERGENCE_PCT` | YES%-gap to log a divergence | `4.0` |
-| `ARB_LEAD` | Lead-leg policy: `auto` (larger-ask leg; cover = cheaper = sizing anchor), `poly`, or `kalshi` | `auto` |
+| `ARB_LEAD` | Lead policy: `higher`/`auto`, `lower`, `both`/`symmetric` (equal legs), `box` (two-sided lock), `poly`, `kalshi` | `auto` |
+| `ARB_BOX_MAX_OPEN` | `box` mode: max one-sided contracts before the box must complete (caps directional risk) | `5` |
 | `ARB_EDGE` | Min guaranteed profit per contract to fire (1−W) | `0.05` (=5¢) |
 | `ARB_CONTRACTS` | Hedge size in contracts | `5` |
 | `ARB_BET_USDC` | If > 0, size the **cover (hedge)** leg by USD; lead matches the contract count | `10` |

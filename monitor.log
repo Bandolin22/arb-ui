@@ -1,0 +1,6 @@
+2026-06-03 23:40:50,392  polymarket INFO    WS connected, subscribed to 2 tokens
+2026-06-04 01:54:36,373  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/auth/derive-api-key "HTTP/2 200 OK"
+2026-06-04 01:54:40,255  polymarket INFO    WS connected, subscribed to 2 tokens
+2026-06-04 02:01:09,396  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/auth/derive-api-key "HTTP/2 200 OK"
+2026-06-04 02:01:13,268  polymarket INFO    WS connected, subscribed to 2 tokens
+2026-06-04 02:01:13,301  kalshi     INFO    Kalshi WS connected, subscribed: ['KXETH15M-26JUN040515-15']
