@@ -284,23 +284,17 @@ def _build_display(
     table = _build_table(poly_markets, kalshi_markets, error)
     parts = [table]
 
-    # ── Trading status banner: HALTED (max pairs) or PAUSED (no balance) ──────
-    if executor is not None:
-        if getattr(executor, "halted", False):
-            banner = Text(f"⛔  TRADING HALTED — {executor.halt_reason}. "
-                          f"No further orders will be placed.",
-                          style="bold white on red")
-            parts.append(Panel(banner, border_style="red", padding=(0, 1)))
-        elif getattr(executor, "paused", False):
-            bal = ""
-            if executor._bal_poly_usdc is not None or executor._bal_kalshi_cents is not None:
-                pv = f"${executor._bal_poly_usdc:.2f}" if executor._bal_poly_usdc is not None else "?"
-                kv = f"${executor._bal_kalshi_cents/100:.2f}" if executor._bal_kalshi_cents is not None else "?"
-                bal = f"   balances → poly {pv} / kalshi {kv}"
-            banner = Text(f"⏸  PAUSED (insufficient balance) — {executor.pause_reason}. "
-                          f"Top up to resume.{bal}",
-                          style="bold black on yellow")
-            parts.append(Panel(banner, border_style="yellow", padding=(0, 1)))
+    # ── Trading status banner: PAUSED (no balance) ───────────────────────────
+    if executor is not None and getattr(executor, "paused", False):
+        bal = ""
+        if executor._bal_poly_usdc is not None or executor._bal_kalshi_cents is not None:
+            pv = f"${executor._bal_poly_usdc:.2f}" if executor._bal_poly_usdc is not None else "?"
+            kv = f"${executor._bal_kalshi_cents/100:.2f}" if executor._bal_kalshi_cents is not None else "?"
+            bal = f"   balances → poly {pv} / kalshi {kv}"
+        banner = Text(f"⏸  PAUSED (insufficient balance) — {executor.pause_reason}. "
+                      f"Top up to resume.{bal}",
+                      style="bold black on yellow")
+        parts.append(Panel(banner, border_style="yellow", padding=(0, 1)))
 
     # ── Active divergences across coins (compact, one line each) ──────────────
     active = [(c, t) for c, t in trackers.items() if t.is_active]
@@ -330,7 +324,8 @@ def _build_display(
     if executor is not None:
         arb_text = Text()
         arb_text.append(
-            f"completed pairs: {executor._completed_pairs}/{executor.max_orders}\n",
+            f"completed pairs: {executor._completed_pairs} this session  "
+            f"(cap {executor.max_orders}/market·window)\n",
             style="cyan")
         if executor.log_lines:
             for line in executor.log_lines[:6]:
@@ -417,7 +412,7 @@ def main() -> None:
                 else f"{executor.contracts} ct/leg")
         console.print(f"Arbitrage execution: {mode}  "
                       f"(edge≥{executor.edge*100:.0f}¢/ct, {size}, "
-                      f"stop after {executor.max_orders} completed pairs, "
+                      f"max {executor.max_orders} pairs/market, "
                       f"avoid {executor.avoid_min*100:.0f}–{executor.avoid_max*100:.0f}¢)")
     else:
         console.print("[dim]Arbitrage execution: OFF (monitor only). Use --trade to arm (dry-run), --live for real.[/dim]")

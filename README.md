@@ -50,9 +50,9 @@ button); the Kalshi leg is then placed **sized to the actual Poly fill**. If
 Poly fills nothing, nothing is placed on Kalshi — you are never left with a
 naked one-sided position.
 
-**`ARB_MAX_ORDERS` is a global stop**: once that many *completed* pairs (both
-legs filled) have gone on, the bot halts all further trading (a killed attempt
-never counts). Monitoring and settlement keep running so P&L still resolves.
+**`ARB_MAX_ORDERS` is a per-market cap**: at most that many *completed* pairs
+(both legs filled) per 15-minute window. A killed attempt never counts, and the
+count resets when the window rolls over — so the next market can trade again.
 
 ---
 
@@ -180,7 +180,7 @@ the same direction** — the single most important feasibility metric (see below
 | `ARB_CONTRACTS` | Hedge size in contracts | `5` |
 | `ARB_BET_USDC` | If > 0, size the **cover (hedge)** leg by USD; lead matches the contract count | `10` |
 | `ARB_SLIPPAGE` | Pay up to `ask + this` to cross the book | `0.01` |
-| `ARB_MAX_ORDERS` | Global stop after this many **completed** pairs | `1` |
+| `ARB_MAX_ORDERS` | Max **completed** pairs per market (per 15m window; resets each window) | `1` |
 | `ARB_AVOID_MIN/MAX` | Skip when **either** leg's price is in this high-fee band | `0.50` / `0.75` |
 | `ARB_POLY_FEE` / `ARB_KALSHI_FEE` | Fees used in the math | `0.0` / `0.07` |
 | `ARB_NEAR_EXPIRY_SECS` | No entry within N s of window close | `40` |

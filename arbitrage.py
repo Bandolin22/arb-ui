@@ -102,16 +102,16 @@ class ArbExecutor:
         self._orders_by_window: dict = {}   # window key → count of entries
         self.log_lines: List[str] = []
 
-        # Global cap: stop trading after this many COMPLETED pairs (both legs
-        # filled). max_orders is interpreted as a hard total, not per-window —
-        # when reached the bot halts new entries (see `halted`).
+        # max_orders is PER-MARKET (per 15-minute window): cap the number of
+        # COMPLETED pairs (both legs filled) in a single window. It resets
+        # automatically when the window rolls over (the window key changes), so
+        # the next market can trade again. Failed/killed attempts never count.
+        # _completed_pairs is just a running session total for display.
         self._completed_pairs = 0
 
-        # Pause/halt state, surfaced to the monitor for a banner.
+        # Pause state, surfaced to the monitor for a banner.
         self.paused: bool = False        # transient (e.g. out of balance) — auto-clears
         self.pause_reason: str = ""
-        self.halted: bool = False        # terminal (max pairs reached) — stays off
-        self.halt_reason: str = ""
         # Cached balances so we don't hit the APIs every tick (refreshed on a TTL
         # and immediately after each fill).
         self._bal_ttl = 8.0
@@ -146,9 +146,6 @@ class ArbExecutor:
 
     # ------------------------------------------------------------------
     def evaluate(self, poly: Optional[Dict], kalshi: Optional[Dict]) -> Optional[Opportunity]:
-        # Terminal stop: once max_orders COMPLETED pairs are done, trade no more.
-        if self.halted:
-            return self._reject("halted", self.halt_reason)
         if not poly or not kalshi:
             return self._reject("no_market")
 
@@ -221,11 +218,9 @@ class ArbExecutor:
             net_exposed = box[direction] - box[opp_dir]
             if net_exposed >= self.box_max_open:
                 return self._reject("box_full", f"{direction} exposed {net_exposed}")
-        elif self._completed_pairs >= self.max_orders:
-            # Global cap on completed pairs reached — halt all further trading.
-            self.halted = True
-            self.halt_reason = f"reached max_orders={self.max_orders} completed pairs"
-            return self._reject("max_orders", self.halt_reason)
+        elif self._entries(poly, kalshi) >= self.max_orders:
+            # Per-window cap reached. Resets next window (key changes on rollover).
+            return self._reject("max_orders", f"{self.max_orders}/market this window")
 
         lead, cover = self._assign_lead_cover(yes_leg, no_leg)
         self.last_reject = ""   # a real, enterable opportunity
@@ -337,15 +332,13 @@ class ArbExecutor:
         self._record_entry(trade_id, coin, opp, rec_qty,
                            poly_res, kalshi_res, box_note)
 
-        # Count completed pairs toward the global cap; halt when reached. Also
-        # invalidate the balance cache so the next check sees the drained funds.
+        # Count this completed pair toward the PER-WINDOW cap (keyed by market;
+        # resets next window). Also invalidate the balance cache so the next
+        # check sees the drained funds. _completed_pairs is a session total.
         if pair_done:
             self._completed_pairs += 1
             self._orders_by_window[key] = self._orders_by_window.get(key, 0) + 1
             self._bal_ts = 0.0
-            if self._completed_pairs >= self.max_orders:
-                self.halted = True
-                self.halt_reason = f"reached max_orders={self.max_orders} completed pairs"
 
         # Only a fully-hedged pair (both legs on) goes to settlement P&L.
         if self._settlement is not None and pair_done:
