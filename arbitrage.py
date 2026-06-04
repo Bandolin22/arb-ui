@@ -102,6 +102,23 @@ class ArbExecutor:
         self._orders_by_window: dict = {}   # window key → count of entries
         self.log_lines: List[str] = []
 
+        # Global cap: stop trading after this many COMPLETED pairs (both legs
+        # filled). max_orders is interpreted as a hard total, not per-window —
+        # when reached the bot halts new entries (see `halted`).
+        self._completed_pairs = 0
+
+        # Pause/halt state, surfaced to the monitor for a banner.
+        self.paused: bool = False        # transient (e.g. out of balance) — auto-clears
+        self.pause_reason: str = ""
+        self.halted: bool = False        # terminal (max pairs reached) — stays off
+        self.halt_reason: str = ""
+        # Cached balances so we don't hit the APIs every tick (refreshed on a TTL
+        # and immediately after each fill).
+        self._bal_ttl = 8.0
+        self._bal_ts = 0.0
+        self._bal_poly_usdc: Optional[float] = None
+        self._bal_kalshi_cents: Optional[int] = None
+
         # Rejection visibility — why a setup did NOT fire.
         self.last_reject: str = ""
         self.reject_counts: dict = {}
@@ -109,7 +126,7 @@ class ArbExecutor:
         # Reasons that mean "would have been an arb but a guard blocked it".
         self._near_miss = {"avoid_band", "illiquid_poly", "illiquid_kalshi",
                            "stale", "near_expiry", "just_opened", "max_orders",
-                           "box_full"}
+                           "box_full", "no_balance"}
 
     def _reject(self, reason: str, detail: str = "") -> None:
         self.last_reject = f"{reason}" + (f" ({detail})" if detail else "")
@@ -129,6 +146,9 @@ class ArbExecutor:
 
     # ------------------------------------------------------------------
     def evaluate(self, poly: Optional[Dict], kalshi: Optional[Dict]) -> Optional[Opportunity]:
+        # Terminal stop: once max_orders COMPLETED pairs are done, trade no more.
+        if self.halted:
+            return self._reject("halted", self.halt_reason)
         if not poly or not kalshi:
             return self._reject("no_market")
 
@@ -201,8 +221,11 @@ class ArbExecutor:
             net_exposed = box[direction] - box[opp_dir]
             if net_exposed >= self.box_max_open:
                 return self._reject("box_full", f"{direction} exposed {net_exposed}")
-        elif self._entries(poly, kalshi) >= self.max_orders:
-            return self._reject("max_orders")
+        elif self._completed_pairs >= self.max_orders:
+            # Global cap on completed pairs reached — halt all further trading.
+            self.halted = True
+            self.halt_reason = f"reached max_orders={self.max_orders} completed pairs"
+            return self._reject("max_orders", self.halt_reason)
 
         lead, cover = self._assign_lead_cover(yes_leg, no_leg)
         self.last_reject = ""   # a real, enterable opportunity
@@ -236,7 +259,6 @@ class ArbExecutor:
     def execute(self, opp: Opportunity, poly: Dict, kalshi: Dict) -> Dict:
         """Place PolyMarket leg first; place Kalshi only after Poly fills."""
         key = self._key(poly, kalshi)
-        self._orders_by_window[key] = self._orders_by_window.get(key, 0) + 1
 
         trade_id = uuid.uuid4().hex[:6]
         coin = (poly.get("coin") or kalshi.get("coin") or "?").upper()
@@ -268,40 +290,112 @@ class ArbExecutor:
         else:
             qty = base_qty
 
-        # 1) PolyMarket FIRST (FOK — fills fully or not at all)
-        poly_res, poly_filled = self._place_leg(poly_leg, qty)
+        # BALANCE GATE (live only): verify BOTH platforms can fund their leg
+        # BEFORE placing anything. The naked-leg loss happened when Poly filled
+        # but Kalshi had no balance to hedge — so if either side is short we
+        # place nothing and pause the bot.
+        if not self.dry_run:
+            ok, why = self._ensure_balances(poly_leg, kalshi_leg, qty)
+            if not ok:
+                self.paused = True
+                self.pause_reason = why
+                self._reject("no_balance", why)
+                return {"poly": {"status": f"SKIPPED (paused — {why})"},
+                        "kalshi": {"status": "SKIPPED (paused — insufficient balance)"},
+                        "filled": 0, "trade_id": trade_id}
+            if self.paused:                      # balances recovered → resume
+                self.paused = False
+                self.pause_reason = ""
+
+        # 1) PolyMarket FIRST (FAK — fills the available size, never naked-Kalshi)
+        poly_res, poly_shares = self._place_leg(poly_leg, qty)
         poly_status = poly_res.get("status", "?")
 
-        # 2) Kalshi ONLY if Poly actually filled, sized to the Poly fill
-        if poly_filled > 0:
-            kalshi_res, _ = self._place_leg(kalshi_leg, poly_filled)
+        # 2) Kalshi ONLY if Poly actually filled, sized to the REAL Poly fill
+        #    (floor of shares received — never hedge more than we hold on Poly).
+        hedge_qty = int(math.floor(poly_shares))
+        if hedge_qty >= 1:
+            kalshi_res, _ = self._place_leg(kalshi_leg, hedge_qty)
             kalshi_ok = kalshi_res.get("status") in ("PLACED", "DRY-RUN")
         else:
             kalshi_res = {"status": "SKIPPED (poly unfilled — no naked position)"}
             kalshi_ok = False
         kalshi_status = kalshi_res.get("status", "?")
 
+        pair_done = poly_shares > 0 and kalshi_ok
+        rec_qty = hedge_qty if poly_shares > 0 else qty   # actual matched size
+
         # Update the box tally only when the pair actually went on (both legs).
         box_note = ""
-        if self.box_mode and poly_filled > 0 and kalshi_ok:
-            box[opp.direction] += poly_filled
+        if self.box_mode and pair_done:
+            box[opp.direction] += hedge_qty
             boxed   = min(box["PY_KN"], box["PN_KY"])
             exposed = abs(box["PY_KN"] - box["PN_KY"])
             box_note = (f"box [{box_action}]: boxed={boxed} (risk-free)  "
                         f"exposed={exposed} ({'PY_KN' if box['PY_KN']>box['PN_KY'] else 'PN_KY'})")
 
-        self._record_entry(trade_id, coin, opp, qty,
+        self._record_entry(trade_id, coin, opp, rec_qty,
                            poly_res, kalshi_res, box_note)
 
+        # Count completed pairs toward the global cap; halt when reached. Also
+        # invalidate the balance cache so the next check sees the drained funds.
+        if pair_done:
+            self._completed_pairs += 1
+            self._orders_by_window[key] = self._orders_by_window.get(key, 0) + 1
+            self._bal_ts = 0.0
+            if self._completed_pairs >= self.max_orders:
+                self.halted = True
+                self.halt_reason = f"reached max_orders={self.max_orders} completed pairs"
+
         # Only a fully-hedged pair (both legs on) goes to settlement P&L.
-        if self._settlement is not None and poly_filled > 0 and kalshi_ok:
+        if self._settlement is not None and pair_done:
             self._settlement.record_entry(
-                poly, kalshi, opp, lead_qty=poly_filled, cover_qty=poly_filled,
+                poly, kalshi, opp, lead_qty=hedge_qty, cover_qty=hedge_qty,
                 trade_id=trade_id, coin=coin,
                 poly_status=poly_status, kalshi_status=kalshi_status,
             )
-        return {"poly": poly_res, "kalshi": kalshi_res, "filled": poly_filled,
+        return {"poly": poly_res, "kalshi": kalshi_res, "filled": hedge_qty,
                 "trade_id": trade_id}
+
+    # ------------------------------------------------------------------
+    def _refresh_balances(self, force: bool = False) -> None:
+        """Fetch both platform balances, cached on a short TTL."""
+        now = time.time()
+        if not force and (now - self._bal_ts) < self._bal_ttl:
+            return
+        self._bal_ts = now
+        try:
+            self._bal_poly_usdc = self._poly.get_balance_usdc()
+        except Exception:
+            self._bal_poly_usdc = None
+        try:
+            self._bal_kalshi_cents = self._kalshi.get_balance_cents()
+        except Exception:
+            self._bal_kalshi_cents = None
+
+    def _ensure_balances(self, poly_leg: Leg, kalshi_leg: Leg, qty: int) -> tuple:
+        """(ok, reason). Both legs must be fundable before we place anything.
+
+        Kalshi is the critical side: it's placed second, so if it can't pay,
+        a filled Poly leg is left naked. We therefore REQUIRE a known, sufficient
+        Kalshi balance. Poly is placed first and fails safely on its own, so an
+        unknown Poly balance is allowed through.
+        """
+        self._refresh_balances()
+
+        poly_price   = min(0.99, poly_leg.ask + self.slippage)
+        poly_need    = max(POLY_MIN_USDC, qty * poly_price)
+        kalshi_pc    = max(1, min(99, int(round((kalshi_leg.ask + self.slippage) * 100))))
+        kalshi_need  = qty * kalshi_pc + estimate_fee_cents(kalshi_pc, qty)   # cents
+
+        if self._bal_kalshi_cents is None:
+            return False, "kalshi balance unknown"
+        if self._bal_kalshi_cents < kalshi_need:
+            return False, (f"kalshi ${self._bal_kalshi_cents/100:.2f} < "
+                           f"${kalshi_need/100:.2f} needed")
+        if self._bal_poly_usdc is not None and self._bal_poly_usdc < poly_need:
+            return False, f"poly ${self._bal_poly_usdc:.2f} < ${poly_need:.2f} needed"
+        return True, ""
 
     def _base_qty(self, opp: Opportunity) -> int:
         """Default contract count: from the USDC budget on the (cheaper) cover
@@ -327,7 +421,12 @@ class ArbExecutor:
 
     # ------------------------------------------------------------------
     def _place_leg(self, leg: Leg, qty: int) -> tuple:
-        """Place one leg; return (result_dict, filled_qty).
+        """Place one leg; return (result_dict, filled).
+
+        For the Poly leg, `filled` is the ACTUAL shares bought (FAK can partial-
+        fill), read from the order's filled_size — NOT the requested qty — so the
+        caller hedges to what really filled. For the Kalshi leg `filled` is the
+        requested count (its marketable limit fills fully or rejects).
 
         Order price = live ask + ARB_SLIPPAGE (how aggressively we cross the
         book). Capped at 0.99 / 99¢.
@@ -339,7 +438,10 @@ class ArbExecutor:
                 token_id=leg.token_id, usdc_amount=usdc,
                 max_price=max_price, label=f"{leg.role}",
             )
-            filled = qty if res.get("status") in ("PLACED", "DRY-RUN") else 0
+            if res.get("status") in ("PLACED", "DRY-RUN"):
+                filled = float(res.get("filled_size") or qty)
+            else:
+                filled = 0.0
             return res, filled
         else:
             res = self._kalshi.place_limit_buy(

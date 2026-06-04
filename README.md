@@ -41,10 +41,18 @@ where `w(p,f)=p·(1+f·(1−p))`. The **edge** is `1 − W` (guaranteed profit p
 contract). An order fires only when `edge ≥ ARB_EDGE` and all liquidity /
 freshness / timing guards pass.
 
-**Execution is PolyMarket-first**: the Poly leg (the thin, fail-prone book) is
-placed first via fill-or-kill; the Kalshi leg is placed **only after Poly
-confirms a fill**. If Poly is killed, nothing is placed on Kalshi — you are
-never left with a naked one-sided position.
+**Execution is balance-checked, then PolyMarket-first**: before placing
+*anything*, both wallet balances are checked — if either side can't fund its
+leg, nothing is placed and the bot **pauses** (banner + auto-resume when topped
+up). Otherwise the Poly leg (the thin, fail-prone book) is placed first via
+**fill-and-kill** (takes whatever liquidity exists, like the web one-tap Market
+button); the Kalshi leg is then placed **sized to the actual Poly fill**. If
+Poly fills nothing, nothing is placed on Kalshi — you are never left with a
+naked one-sided position.
+
+**`ARB_MAX_ORDERS` is a global stop**: once that many *completed* pairs (both
+legs filled) have gone on, the bot halts all further trading (a killed attempt
+never counts). Monitoring and settlement keep running so P&L still resolves.
 
 ---
 
@@ -127,6 +135,28 @@ python monitor.py --trade --live
 `arb_trades.txt`, and still validates outcomes via the settlement logger.
 `--live` is required for real orders.
 
+### Running over SSH / on a server
+
+The live dashboard redraws in place, which is smooth locally but can flicker —
+or scroll endlessly when stdout isn't a real terminal (`nohup`, `systemd`,
+`docker`) — over a remote connection. Control it with these `.env` vars:
+
+| Variable | Effect |
+|---|---|
+| `ARB_DISPLAY` | `auto` (default — calm plain redraw when not a TTY), `live` (force in-place), `plain` (always calm reprint) |
+| `ARB_REFRESH_SECS` | seconds between redraws (default `1.0`; raise to `2`–`3` on a laggy link) |
+| `ARB_ALT_SCREEN` | `1` = use the terminal's alternate screen (no scrollback spam) |
+
+For a server, the default `auto` already drops to a 1 s calm reprint. Best
+results: run inside `tmux` (so the session survives disconnects) with
+`ARB_DISPLAY=plain` and `ARB_REFRESH_SECS=2`:
+
+```bash
+tmux new -s arb
+ARB_DISPLAY=plain ARB_REFRESH_SECS=2 python monitor.py --trade
+#   detach with Ctrl-b d, reattach later with: tmux attach -t arb
+```
+
 ### Historical agreement analysis
 
 ```bash
@@ -150,7 +180,7 @@ the same direction** — the single most important feasibility metric (see below
 | `ARB_CONTRACTS` | Hedge size in contracts | `5` |
 | `ARB_BET_USDC` | If > 0, size the **cover (hedge)** leg by USD; lead matches the contract count | `10` |
 | `ARB_SLIPPAGE` | Pay up to `ask + this` to cross the book | `0.01` |
-| `ARB_MAX_ORDERS` | Max paired entries per window | `1` |
+| `ARB_MAX_ORDERS` | Global stop after this many **completed** pairs | `1` |
 | `ARB_AVOID_MIN/MAX` | Skip when **either** leg's price is in this high-fee band | `0.50` / `0.75` |
 | `ARB_POLY_FEE` / `ARB_KALSHI_FEE` | Fees used in the math | `0.0` / `0.07` |
 | `ARB_NEAR_EXPIRY_SECS` | No entry within N s of window close | `40` |

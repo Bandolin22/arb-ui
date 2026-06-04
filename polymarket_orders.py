@@ -93,17 +93,28 @@ class PolyOrderClient:
         max_price: float,
         label: str = "",
     ) -> Dict:
-        """Market BUY `usdc_amount` of `token_id` via FOK. Fills now or cancels."""
+        """Market BUY up to `usdc_amount` of `token_id` via **FAK** (fill-and-kill).
+
+        FAK fills whatever liquidity exists at/under the limit and cancels the
+        rest — like the web "Market" (one-tap) button. Unlike FOK it never errors
+        with "couldn't be fully filled"; a thin book just yields a smaller fill.
+
+        The result includes `filled_size` = the actual contracts/shares bought
+        (parsed from the order's `takingAmount`). The caller MUST hedge the other
+        leg to THIS number — never the requested size — so a partial Poly fill
+        can't leave an over-hedged (naked) Kalshi leg.
+        """
         fok_price = round(min(0.99, max_price), 2)
         tag = f"[poly {label}]".strip()
 
         if self.dry_run:
-            print(f"{tag} [DRY-RUN] FOK BUY ${usdc_amount} @ max {fok_price:.2f}  (token {token_id[:14]}…)")
+            shares = round(usdc_amount / fok_price, 2) if fok_price else 0.0
+            print(f"{tag} [DRY-RUN] FAK BUY ${usdc_amount} @ max {fok_price:.2f}  (token {token_id[:14]}…)")
             return {"status": "DRY-RUN", "token_id": token_id,
-                    "amount": usdc_amount, "price": fok_price}
+                    "amount": usdc_amount, "price": fok_price, "filled_size": shares}
 
         if not self.ready:
-            return {"status": "FAILED", "error": "client not ready"}
+            return {"status": "FAILED", "error": "client not ready", "filled_size": 0.0}
 
         from py_clob_client_v2.clob_types import MarketOrderArgsV2
         from py_clob_client_v2 import OrderType
@@ -115,18 +126,23 @@ class PolyOrderClient:
                 amount     = usdc_amount,   # USDC to spend (lib converts to shares)
                 side       = BUY,
                 price      = fok_price,
-                order_type = OrderType.FOK,
+                order_type = OrderType.FAK,
             )
-            resp = self._client.create_and_post_market_order(args)
+            # NOTE: create_and_post_market_order ignores args.order_type — the
+            # posted type comes from THIS parameter (it defaults to FOK).
+            resp = self._client.create_and_post_market_order(args, order_type=OrderType.FAK)
+
+            filled = _filled_shares(resp)
+            oid = (resp or {}).get("orderID") or (resp or {}).get("id")
 
             body = str(resp).lower()
-            if any(k in body for k in ("not match", "cancel", "unmatch", "not fill", "no match")):
-                print(f"{tag} FOK UNFILLED (resp={resp})")
-                return {"status": "UNFILLED", "response": resp}
+            if filled <= 0 or any(k in body for k in ("not match", "unmatch", "no match")):
+                print(f"{tag} FAK UNFILLED (resp={resp})")
+                return {"status": "UNFILLED", "response": resp, "filled_size": 0.0}
 
-            oid = (resp or {}).get("orderID") or (resp or {}).get("id")
-            print(f"{tag} FOK FILLED ${usdc_amount} @ max {fok_price:.2f} → {oid}")
-            return {"status": "PLACED", "order_id": oid, "response": resp}
+            print(f"{tag} FAK FILLED {filled:.4f} shares (≤ ${usdc_amount} @ max {fok_price:.2f}) → {oid}")
+            return {"status": "PLACED", "order_id": oid, "response": resp,
+                    "filled_size": filled}
 
         except Exception as e:
             err = str(e).lower()
@@ -134,10 +150,45 @@ class PolyOrderClient:
                 "no match", "no asks", "not enough", "insufficient",
                 "couldn't be fully", "fully filled", "killed",
             )):
-                print(f"{tag} FOK UNFILLED (no liquidity) — {e}")
-                return {"status": "UNFILLED", "error": str(e)}
-            print(f"{tag} FOK ERROR: {e}")
-            return {"status": "FAILED", "error": str(e)}
+                print(f"{tag} FAK UNFILLED (no liquidity) — {e}")
+                return {"status": "UNFILLED", "error": str(e), "filled_size": 0.0}
+            print(f"{tag} FAK ERROR: {e}")
+            return {"status": "FAILED", "error": str(e), "filled_size": 0.0}
+
+    # ------------------------------------------------------------------
+    def get_balance_usdc(self) -> Optional[float]:
+        """Available USDC collateral on the CLOB (V2 exchange), in dollars.
+        Returns None if it cannot be fetched."""
+        if not self.ready or self._client is None:
+            return None
+        try:
+            from py_clob_client_v2.clob_types import BalanceAllowanceParams, AssetType
+            resp = self._client.get_balance_allowance(
+                BalanceAllowanceParams(asset_type=AssetType.COLLATERAL))
+            raw = (resp or {}).get("balance")
+            if raw is None:
+                return None
+            return int(raw) / 1_000_000.0   # 6-decimal micro-USDC → USDC
+        except Exception:
+            return None
+
+
+def _filled_shares(resp: Dict) -> float:
+    """Contracts/shares actually bought, from a CLOB order response.
+
+    For a BUY, `takingAmount` is the outcome shares received (e.g. spending
+    $1 at 11¢ → takingAmount ≈ 9.09). A killed/unmatched FAK reports 0. We read
+    this rather than assuming the requested size so the hedge matches reality.
+    """
+    if not isinstance(resp, dict):
+        return 0.0
+    status = str(resp.get("status", "")).lower()
+    if status in ("unmatched", "cancelled", "canceled"):
+        return 0.0
+    try:
+        return float(resp.get("takingAmount") or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def _clean(name: str) -> Optional[str]:

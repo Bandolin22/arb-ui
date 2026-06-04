@@ -4,6 +4,7 @@ Usage: python monitor.py
 """
 
 import argparse
+import contextlib
 import logging
 import os
 import time
@@ -283,6 +284,24 @@ def _build_display(
     table = _build_table(poly_markets, kalshi_markets, error)
     parts = [table]
 
+    # ── Trading status banner: HALTED (max pairs) or PAUSED (no balance) ──────
+    if executor is not None:
+        if getattr(executor, "halted", False):
+            banner = Text(f"⛔  TRADING HALTED — {executor.halt_reason}. "
+                          f"No further orders will be placed.",
+                          style="bold white on red")
+            parts.append(Panel(banner, border_style="red", padding=(0, 1)))
+        elif getattr(executor, "paused", False):
+            bal = ""
+            if executor._bal_poly_usdc is not None or executor._bal_kalshi_cents is not None:
+                pv = f"${executor._bal_poly_usdc:.2f}" if executor._bal_poly_usdc is not None else "?"
+                kv = f"${executor._bal_kalshi_cents/100:.2f}" if executor._bal_kalshi_cents is not None else "?"
+                bal = f"   balances → poly {pv} / kalshi {kv}"
+            banner = Text(f"⏸  PAUSED (insufficient balance) — {executor.pause_reason}. "
+                          f"Top up to resume.{bal}",
+                          style="bold black on yellow")
+            parts.append(Panel(banner, border_style="yellow", padding=(0, 1)))
+
     # ── Active divergences across coins (compact, one line each) ──────────────
     active = [(c, t) for c, t in trackers.items() if t.is_active]
     if active:
@@ -310,6 +329,9 @@ def _build_display(
     # ── Arbitrage trades + why-skipped ───────────────────────────────────────
     if executor is not None:
         arb_text = Text()
+        arb_text.append(
+            f"completed pairs: {executor._completed_pairs}/{executor.max_orders}\n",
+            style="cyan")
         if executor.log_lines:
             for line in executor.log_lines[:6]:
                 arb_text.append(line + "\n", style="bold green")
@@ -395,7 +417,8 @@ def main() -> None:
                 else f"{executor.contracts} ct/leg")
         console.print(f"Arbitrage execution: {mode}  "
                       f"(edge≥{executor.edge*100:.0f}¢/ct, {size}, "
-                      f"max {executor.max_orders}/mkt, avoid {executor.avoid_min*100:.0f}–{executor.avoid_max*100:.0f}¢)")
+                      f"stop after {executor.max_orders} completed pairs, "
+                      f"avoid {executor.avoid_min*100:.0f}–{executor.avoid_max*100:.0f}¢)")
     else:
         console.print("[dim]Arbitrage execution: OFF (monitor only). Use --trade to arm (dry-run), --live for real.[/dim]")
 
@@ -425,13 +448,29 @@ def main() -> None:
     console.print(f"Divergence threshold: [bold]{DIV_THRESHOLD:.1f}%[/bold]  →  arb_log.txt")
     console.print("Press [bold]Ctrl+C[/bold] to stop.\n")
 
-    # Tick interval: how fast the display loop runs.
-    # WebSocket prices update async in background — display just re-renders memory.
-    # 0.1s = 10 fps display.
+    # Tick interval: how fast the background loop runs (timers/data). The DISPLAY
+    # is rendered far less often (REFRESH_SECS) so a remote console over SSH
+    # doesn't flicker — WebSocket prices update async in memory regardless.
     TICK             = 0.1
     DISCOVERY_EVERY  = 60
     VOL_EVERY        = 30   # refresh PolyMarket volume from Gamma REST
     SETTLE_EVERY     = 30   # poll platform resolutions for fired pairs
+
+    # ── Display mode (matters a lot over SSH) ─────────────────────────────────
+    #   ARB_DISPLAY = auto (default) | live | plain
+    #     live  : Rich in-place redraw (smooth on a real local terminal)
+    #     plain : clear + reprint once per REFRESH_SECS (calm over SSH / no TTY)
+    #     auto  : live if stdout is an interactive terminal, else plain
+    #   ARB_REFRESH_SECS : seconds between screen redraws (default 1.0; raise to
+    #                      2–3 on a laggy link for an even calmer console)
+    #   ARB_ALT_SCREEN=1 : use the terminal's alternate screen (no scrollback spam)
+    REFRESH_SECS = max(0.2, float(os.getenv("ARB_REFRESH_SECS", "1.0")))
+    disp_mode    = os.getenv("ARB_DISPLAY", "auto").strip().lower()
+    use_live     = console.is_terminal if disp_mode == "auto" else (disp_mode == "live")
+    use_screen   = os.getenv("ARB_ALT_SCREEN", "0").strip() in ("1", "true", "yes")
+    if not use_live:
+        console.print(f"[dim]Display: plain mode (redraw every {REFRESH_SECS:.0f}s) — "
+                      f"set ARB_DISPLAY=live to force in-place redraw.[/dim]")
 
     # Initial fetch already done above — start timers at max so the loop
     # doesn't immediately re-fetch and overwrite the WebSocket dict references.
@@ -447,8 +486,22 @@ def main() -> None:
     ROLLOVER_RETRY   = 3.0   # seconds between polls while waiting for new window
 
     error = ""
+    render_secs = 0.0   # render immediately on the first tick
 
-    with Live(console=console, refresh_per_second=10, transient=False) as live:
+    # In live mode Rich owns the screen; in plain mode we clear+print ourselves.
+    live_cm = (Live(console=console, refresh_per_second=4, transient=False,
+                    screen=use_screen)
+               if use_live else contextlib.nullcontext())
+
+    def _render(disp) -> None:
+        if use_live:
+            live.update(disp)
+        else:
+            # Calm, low-frequency repaint for a remote console.
+            console.clear()
+            console.print(disp)
+
+    with live_cm as live:
         while True:
             try:
                 error = ""
@@ -533,19 +586,25 @@ def main() -> None:
                             if opp is not None:
                                 executor.execute(opp, poly_m, kalshi_m)
 
-                live.update(_build_display(poly_markets, kalshi_markets, trackers, executor, settlement, error))
+                # Render only every REFRESH_SECS so a remote console stays calm.
+                if render_secs <= 0:
+                    _render(_build_display(poly_markets, kalshi_markets,
+                                           trackers, executor, settlement, error))
+                    render_secs = REFRESH_SECS
 
                 time.sleep(TICK)
                 discovery_secs  -= TICK
                 clock_sync_secs -= TICK
                 vol_secs        -= TICK
                 settle_secs     -= TICK
+                render_secs     -= TICK
 
             except KeyboardInterrupt:
                 break
             except Exception as exc:
                 error = str(exc)
-                live.update(_build_display(poly_markets, kalshi_markets, trackers, executor, settlement, error))
+                _render(_build_display(poly_markets, kalshi_markets, trackers, executor, settlement, error))
+                render_secs = REFRESH_SECS
                 time.sleep(TICK)
 
     poly_feed.stop()
