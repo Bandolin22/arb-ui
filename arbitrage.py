@@ -44,11 +44,6 @@ ET = ZoneInfo("America/New_York")
 POLY_MIN_USDC = 1.0   # PolyMarket minimum order notional
 
 
-def _leg_weight(price: float, fee_rate: float) -> float:
-    """Cost weight per $1 of payout (matches arb_calculator.calc_arb)."""
-    return price * (1.0 + fee_rate * (1.0 - price))
-
-
 @dataclass
 class Leg:
     role: str              # "lead" | "cover"
@@ -165,9 +160,13 @@ class ArbExecutor:
             no_leg  = Leg("", "poly", "no", poly_no_ask,
                           token_id=poly.get("no_token_id", ""), fee=self.poly_fee)
 
-        # Edge first (independent of lead/cover labels).
-        W = round(_leg_weight(yes_leg.ask, yes_leg.fee) + _leg_weight(no_leg.ask, no_leg.fee), 6)
-        edge = round(1.0 - W, 6)
+        # Edge first (independent of lead/cover labels). Use the ACTUAL cost
+        # — Kalshi rounds its fee UP to whole cents — at the size we'd trade, so
+        # the gate, the displayed cost, and realized P&L all agree.
+        gate_qty = self._gate_qty(yes_leg, no_leg)
+        cost = self._pair_cost(yes_leg, no_leg, gate_qty)
+        edge = round((gate_qty - cost) / gate_qty, 6)   # net guaranteed profit / contract
+        W = round(1.0 - edge, 6)
         if edge < self.edge:
             return self._reject("sub_edge", f"{edge*100:.1f}¢ < {self.edge*100:.0f}¢")
 
@@ -311,6 +310,21 @@ class ArbExecutor:
             return max(1, math.ceil(self.bet_usdc / opp.cover.ask))
         return self.contracts
 
+    def _gate_qty(self, yes_leg: Leg, no_leg: Leg) -> int:
+        """Representative size for the (size-dependent, rounded-up) Kalshi fee
+        used in the edge gate — anchored on the cheaper leg, like real sizing."""
+        if self.bet_usdc > 0:
+            return max(1, math.ceil(self.bet_usdc / min(yes_leg.ask, no_leg.ask)))
+        return self.contracts
+
+    def _pair_cost(self, yes_leg: Leg, no_leg: Leg, qty: int) -> float:
+        """Total cost to enter `qty` of both legs: ask price on each + Kalshi's
+        ACTUAL fee (rounded up to whole cents). Single source of truth for cost,
+        used by the edge gate, the trade log, and settlement P&L."""
+        kalshi_ask = yes_leg.ask if yes_leg.platform == "kalshi" else no_leg.ask
+        fee = estimate_fee_cents(int(round(kalshi_ask * 100)), qty) / 100.0
+        return round(qty * yes_leg.ask + qty * no_leg.ask + fee, 4)
+
     # ------------------------------------------------------------------
     def _place_leg(self, leg: Leg, qty: int) -> tuple:
         """Place one leg; return (result_dict, filled_qty).
@@ -366,9 +380,10 @@ class ArbExecutor:
                       qty: int, poly_res: Dict, kalshi_res: Dict,
                       box_note: str = "") -> None:
         ts = clock.now_utc().astimezone(ET).strftime("%Y-%m-%d %I:%M:%S %p ET")
-        kalshi_leg = opp.lead if opp.lead.platform == "kalshi" else opp.cover
-        fee  = estimate_fee_cents(int(round(kalshi_leg.ask * 100)), qty) / 100.0
-        cost = round(qty * opp.lead.ask + qty * opp.cover.ask + fee, 2)
+        # Same cost basis as the gate and settlement (ask + Kalshi's rounded-up
+        # fee). The net edge is derived from THIS cost so it matches P&L exactly.
+        cost = self._pair_cost(opp.lead, opp.cover, qty)
+        net_edge = (qty - cost) / qty   # guaranteed profit per contract, ¢
 
         poly_status   = poly_res.get("status", "?")
         kalshi_status = kalshi_res.get("status", "?")
@@ -387,7 +402,7 @@ class ArbExecutor:
             f"{'  (symmetric — both legs +EV)' if self.symmetric else ''}\n"
             f"    {l_lbl} = {opp.lead.platform}.{opp.lead.side} @ {opp.lead.ask:.2f}"
             f"   {c_lbl} = {opp.cover.platform}.{opp.cover.side} @ {opp.cover.ask:.2f}"
-            f"   (W={opp.W:.3f} edge={opp.edge*100:+.1f}¢/ct)\n"
+            f"   (net edge={net_edge*100:+.1f}¢/ct after fees)\n"
             f"    poly:   {mark(poly_status)} {poly_status}{detail(poly_res)}\n"
             f"    kalshi: {mark(kalshi_status)} {kalshi_status}{detail(kalshi_res)}\n"
             f"    cost ≈ ${cost:.2f}  →  payout $1.00/ct if both windows agree"

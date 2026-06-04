@@ -3,4 +3,10 @@ python-dotenv==1.0.1
 rich==13.9.4
 cryptography==44.0.3
 websockets==15.0.1
-py-clob-client==0.34.6
+
+# PolyMarket order placement uses Polymarket's V2-exchange client, NOT the old
+# `py-clob-client` (which only signs V1 orders and now gets rejected with
+# `order_version_mismatch`). py_clob_client_v2 signs V2 orders and supports
+# SIGNATURE_TYPE=3 (EIP-1271 smart-contract wallets). It pulls in its own deps
+# (eth-account, py-order-utils, httpx[http2], ...) automatically.
+py_clob_client_v2==1.0.1

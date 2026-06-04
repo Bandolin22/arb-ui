@@ -31,7 +31,7 @@ both platforms. Choose any subset via `ARB_COINS` in `.env`.
 | Market | `{coin}-updown-15m-{window_start}` (Gamma/CLOB) | series `KX{COIN}15M` |
 | Live prices | CLOB **WebSocket** (book + price ticks) | ticker **WebSocket** |
 | Outcome | `outcomePrices` (Up/Down) | `result` (yes/no) |
-| Order | FOK market buy (`py-clob-client`) | marketable limit (`POST /portfolio/orders`) |
+| Order | FOK market buy (`py_clob_client_v2`, V2 exchange) | marketable limit (`POST /portfolio/orders`) |
 | Auth | wallet private key (Polygon) | RSA **PSS** key (`KALSHI_KEY_ID` + PEM) |
 
 **Arbitrage logic** (see `arb_calculator.py`): for each coin the platform with
@@ -72,16 +72,24 @@ never left with a naked one-sided position.
 
 ## Setup
 
-Requires **Python ≥ 3.9.10** (`py-clob-client` needs it; this project was built
-on Python 3.11).
+Requires **Python ≥ 3.9.10** (this project was built on Python 3.11).
 
 ```bash
 cd arb
 python3.11 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
+# Vendor the V2 CLOB fork (not on PyPI — see requirements.txt note):
+cp -R /Users/a1/Desktop/risk_bot/.venv/lib/python3.11/site-packages/py_clob_client_v2 \
+      .venv/lib/python3.11/site-packages/
 cp .env.example .env        # then fill in credentials (see below)
 ```
+
+> **PolyMarket V2 exchange:** Polymarket migrated its CLOB to a new V2 exchange
+> contract (fee-free). The public `py-clob-client` only signs V1 orders, which
+> the server now rejects with `order_version_mismatch`. This project uses the
+> `py_clob_client_v2` fork, which signs V2 orders and supports `SIGNATURE_TYPE=3`
+> (EIP-1271 smart-contract wallets).
 
 ### Credentials (`.env`)
 
@@ -95,7 +103,7 @@ cp .env.example .env        # then fill in credentials (see below)
 **PolyMarket wallet (required only for order placement):**
 - `PK` — Polygon wallet private key holding USDC
 - `FUNDER_ADDRESS` — funding/proxy address (email/magic wallets); blank for a plain EOA
-- `SIGNATURE_TYPE` — `0` EOA, `1` email/magic proxy, `2` browser proxy
+- `SIGNATURE_TYPE` — `0` EOA, `1` Polymarket proxy, `2` Gnosis safe, `3` EIP-1271 smart-contract wallet/vault
 - `CLOB_API_KEY` / `CLOB_SECRET` / `CLOB_PASS_PHRASE` — optional; auto-derived from `PK` on first run (printed to console — paste them back in to skip re-deriving)
 
 ---
