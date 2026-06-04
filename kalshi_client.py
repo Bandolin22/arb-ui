@@ -147,7 +147,7 @@ class KalshiFeed:
                     ping_interval=20, ping_timeout=10, open_timeout=15,
                 ) as ws:
                     await ws.send(json.dumps(sub_msg))
-                    log.debug(f"Kalshi WS subscribed: {tickers}")
+                    log.info(f"Kalshi WS connected, subscribed: {tickers}")
 
                     # Poll recv() with a timeout rather than `async for`, so the
                     # ticker-change check below still runs even when the current

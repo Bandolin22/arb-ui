@@ -238,7 +238,8 @@ class ArbExecutor:
             kalshi_ok = False
         kalshi_status = kalshi_res.get("status", "?")
 
-        self._record_entry(trade_id, coin, opp, qty, poly_status, kalshi_status)
+        self._record_entry(trade_id, coin, opp, qty,
+                           poly_res, kalshi_res)
 
         # Only a fully-hedged pair (both legs on) goes to settlement P&L.
         if self._settlement is not None and poly_filled > 0 and kalshi_ok:
@@ -302,20 +303,29 @@ class ArbExecutor:
         return self._orders_by_window.get(self._key(poly, kalshi), 0)
 
     def _record_entry(self, trade_id: str, coin: str, opp: Opportunity,
-                      qty: int, poly_status: str, kalshi_status: str) -> None:
+                      qty: int, poly_res: Dict, kalshi_res: Dict) -> None:
         ts = clock.now_utc().astimezone(ET).strftime("%Y-%m-%d %I:%M:%S %p ET")
         kalshi_leg = opp.lead if opp.lead.platform == "kalshi" else opp.cover
         fee  = estimate_fee_cents(int(round(kalshi_leg.ask * 100)), qty) / 100.0
         cost = round(qty * opp.lead.ask + qty * opp.cover.ask + fee, 2)
-        # "✓"/"✗" markers so success/failure is scannable at a glance.
+
+        poly_status   = poly_res.get("status", "?")
+        kalshi_status = kalshi_res.get("status", "?")
+
         def mark(s): return "✓" if s in ("PLACED", "DRY-RUN") else "✗"
+
+        def detail(res):
+            # Append the actual error/response so a failure is diagnosable.
+            err = res.get("error") or res.get("response")
+            return f"  — {str(err)[:200]}" if err else ""
+
         line = (
             f"[ENTRY #{trade_id}] {ts} | {coin} | qty={qty}\n"
             f"    lead  = {opp.lead.platform}.{opp.lead.side} @ {opp.lead.ask:.2f}"
             f"   cover = {opp.cover.platform}.{opp.cover.side} @ {opp.cover.ask:.2f}"
             f"   (W={opp.W:.3f} edge={opp.edge*100:+.1f}¢/ct)\n"
-            f"    poly:   {mark(poly_status)} {poly_status}\n"
-            f"    kalshi: {mark(kalshi_status)} {kalshi_status}\n"
+            f"    poly:   {mark(poly_status)} {poly_status}{detail(poly_res)}\n"
+            f"    kalshi: {mark(kalshi_status)} {kalshi_status}{detail(kalshi_res)}\n"
             f"    cost ≈ ${cost:.2f}  →  payout $1.00/ct if both windows agree"
         )
         self.log_lines.insert(0, f"[ENTRY #{trade_id}] {coin} q{qty} "

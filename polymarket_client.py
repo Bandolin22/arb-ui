@@ -166,7 +166,7 @@ class PolyMarketFeed:
                     CLOB_WS, ping_interval=20, ping_timeout=10, open_timeout=15,
                 ) as ws:
                     await ws.send(sub)
-                    log.debug(f"WS subscribed to {len(token_map)} tokens")
+                    log.info(f"WS connected, subscribed to {len(token_map)} tokens")
 
                     # Poll recv() with a timeout rather than `async for`, so the
                     # token-change check below still runs even if the current

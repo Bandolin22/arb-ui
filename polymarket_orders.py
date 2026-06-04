@@ -66,6 +66,16 @@ class PolyOrderClient:
         else:
             signature_type = 0
 
+        # The CLOB order builder only accepts 0 (EOA), 1 (email/magic proxy),
+        # or 2 (browser/Gnosis Safe). Anything else fails later with the opaque
+        # "Invalid order inputs" — catch it here with an actionable message.
+        if signature_type not in (0, 1, 2):
+            raise ValueError(
+                f"SIGNATURE_TYPE={signature_type} is invalid. Use 0 (EOA), "
+                f"1 (email/magic proxy), or 2 (browser/Gnosis Safe). "
+                f"With a FUNDER_ADDRESS set, it's usually 1 (email) or 2 (browser)."
+            )
+
         api_key  = _clean("CLOB_API_KEY")
         secret   = _clean("CLOB_SECRET")
         passph   = _clean("CLOB_PASS_PHRASE")

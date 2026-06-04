@@ -4,6 +4,7 @@ Usage: python monitor.py
 """
 
 import argparse
+import logging
 import os
 import time
 from datetime import datetime, timezone
@@ -28,6 +29,14 @@ from arbitrage import ArbExecutor
 from divergence import DivergenceTracker
 from kalshi_orders import KalshiOrderClient
 from polymarket_orders import PolyOrderClient
+
+# Route WS feed logs (reconnects, errors) to a file so disconnects are visible.
+# The Rich Live display owns the terminal, so logs must NOT go to stdout.
+logging.basicConfig(
+    filename="monitor.log",
+    level=logging.INFO,
+    format="%(asctime)s  %(name)-10s %(levelname)-7s %(message)s",
+)
 from settlement import SettlementTracker
 
 load_dotenv()
