@@ -166,7 +166,7 @@ def _build_table(
     now = clock.now_utc().astimezone(ET).strftime("%I:%M:%S %p ET")
 
     table = Table(
-        title=f" BTC 15-Minute Monitor   {now}   WebSocket ",
+        title=f" Crypto 15-Minute Monitor   {now}   WebSocket ",
         box=box.ROUNDED,
         header_style="bold cyan",
         title_style="bold white on dark_blue",
@@ -174,74 +174,62 @@ def _build_table(
         show_lines=False,
     )
 
+    table.add_column("Coin",       min_width=5,  no_wrap=True)
     table.add_column("Platform",   min_width=10, no_wrap=True)
-    table.add_column("Market",     min_width=34)
     table.add_column("YES (UP)%",  justify="right", min_width=9)
     table.add_column("NO (DOWN)%", justify="right", min_width=10)
     table.add_column("Bid / Ask",  justify="right", min_width=14)
     table.add_column("Spread",     justify="right", min_width=7)
-    table.add_column("BTC Ref",    justify="right", min_width=12)
+    table.add_column("Ref / Fresh",justify="right", min_width=12)
     table.add_column("Volume",     justify="right", min_width=9)
     table.add_column("Expires In", min_width=20)
 
-    # ── PolyMarket ────────────────────────────────────────────────────────────
-    for m in poly_markets:
-        yes_p = m.get("yes_price")
-        no_p  = m.get("no_price")
-        url   = m.get("url", "")
-        link  = f"{_url_text(url, 'polymarket.com ↗')}   {_freshness(m.get('last_update', 0))}"
-        cell  = f"{m.get('question','')[:50]}\n{link}"
+    # Order coins by the order they appear in poly_markets; pair with Kalshi.
+    kby = {m.get("coin"): m for m in kalshi_markets}
+    pby = {m.get("coin"): m for m in poly_markets}
+    coins = list(dict.fromkeys([m.get("coin") for m in poly_markets]
+                               + [m.get("coin") for m in kalshi_markets]))
 
-        table.add_row(
-            "[blue]PolyMarket[/blue]",
-            cell,
-            _pct(yes_p, bold=True),
-            _pct(no_p),
-            _poly_bidask(m),                          # real YES book bid/ask
-            _spread_str(m.get("yes_bid"), m.get("yes_ask")),
-            "[dim]-[/dim]",   # PolyMarket API does not expose the reference price
-            _vol(m.get("volume")),
-            _expiry(m.get("end_date", "")),
-        )
+    if not coins:
+        table.add_row("[dim]—[/dim]", "[dim]No live 15m markets[/dim]",
+                      "", "", "", "", "", "", "")
 
-    if poly_markets and kalshi_markets:
-        table.add_section()
+    for i, coin in enumerate(coins):
+        if i:
+            table.add_section()
+        pm = pby.get(coin)
+        km = kby.get(coin)
+        label = (coin or "?").upper()
 
-    # ── Kalshi ────────────────────────────────────────────────────────────────
-    for m in kalshi_markets:
-        yes_p  = m.get("yes_mid")
-        no_p   = (1 - yes_p) if yes_p is not None else None
-        bid    = m.get("yes_bid")
-        ask    = m.get("yes_ask")
-        ticker = m.get("ticker", "")
-        series = ticker.split("-")[0].lower() if ticker else ""
-        url    = f"https://kalshi.com/markets/{series}" if series else ""
-        title  = m.get("title", "")[:50]
-        cell   = f"{title}\n{_url_text(url, 'kalshi.com ↗')}" if url else title
-
-        bid_ask_str = (
-            f"[green]{bid*100:.1f}¢[/green] / [red]{ask*100:.1f}¢[/red]"
-            if bid is not None and ask is not None else "[dim]-[/dim]"
-        )
-
-        table.add_row(
-            "[magenta]Kalshi[/magenta]",
-            cell,
-            _pct(yes_p, bold=True),
-            _pct(no_p),
-            bid_ask_str,
-            _spread_str(bid, ask),
-            _usd(m.get("floor_strike"), 2),   # Kalshi floor_strike = BRTI at window open
-            _vol(m.get("volume")),
-            _expiry(m.get("close_time", "")),
-        )
-
-    if not poly_markets and not kalshi_markets:
-        table.add_row(
-            "[dim]No live 15m markets[/dim]",
-            "[dim]Waiting for next 15-minute boundary[/dim]",
-            "", "", "", "", "", "", "",
-        )
+        if pm:
+            table.add_row(
+                f"[bold]{label}[/bold]",
+                "[blue]PolyMarket[/blue]",
+                _pct(pm.get("yes_price"), bold=True),
+                _pct(pm.get("no_price")),
+                _poly_bidask(pm),
+                _spread_str(pm.get("yes_bid"), pm.get("yes_ask")),
+                _freshness(pm.get("last_update", 0)),
+                _vol(pm.get("volume")),
+                _expiry(pm.get("end_date", "")),
+            )
+        if km:
+            yes_p = km.get("yes_mid")
+            no_p  = (1 - yes_p) if yes_p is not None else None
+            bid, ask = km.get("yes_bid"), km.get("yes_ask")
+            bid_ask = (f"[green]{bid*100:.1f}¢[/green] / [red]{ask*100:.1f}¢[/red]"
+                       if bid is not None and ask is not None else "[dim]-[/dim]")
+            table.add_row(
+                "" if pm else f"[bold]{label}[/bold]",
+                "[magenta]Kalshi[/magenta]",
+                _pct(yes_p, bold=True),
+                _pct(no_p),
+                bid_ask,
+                _spread_str(bid, ask),
+                _usd(km.get("floor_strike"), 2),
+                _vol(km.get("volume")),
+                _expiry(km.get("close_time", "")),
+            )
 
     if error:
         table.caption = f"[red]{error}[/red]"
@@ -278,7 +266,7 @@ def _any_expired(markets: List[Dict], time_key: str) -> bool:
 def _build_display(
     poly_markets:   List[Dict],
     kalshi_markets: List[Dict],
-    tracker:        "DivergenceTracker",
+    trackers:       Dict[str, "DivergenceTracker"],
     executor=None,
     settlement=None,
     error:          str = "",
@@ -286,38 +274,29 @@ def _build_display(
     table = _build_table(poly_markets, kalshi_markets, error)
     parts = [table]
 
-    # ── Warmup notice ────────────────────────────────────────────────────────
-    if tracker.warming_up:
-        parts.append(Panel(
-            Text("  Warming up — waiting for WebSocket prices to stabilise before tracking divergences…",
-                 style="dim"),
-            border_style="dim", padding=(0, 1),
-        ))
-
-    # ── Active alert ─────────────────────────────────────────────────────────
-    elif tracker.is_active:
-        diff  = tracker.current_diff_pct
-        elap  = tracker.elapsed_secs
+    # ── Active divergences across coins (compact, one line each) ──────────────
+    active = [(c, t) for c, t in trackers.items() if t.is_active]
+    if active:
         alert = Text()
-        alert.append("  ⚡ DIVERGENCE ACTIVE  ", style="bold black on yellow")
-        alert.append(f"  YES gap: {diff:.1f}%   ", style="bold yellow")
-        alert.append(f"  {tracker.direction}   ", style="yellow")
-        alert.append(f"  elapsed: {elap}s   ", style="yellow")
-        alert.append(f"  since: {tracker.start_str}", style="dim yellow")
-        parts.append(Panel(alert, border_style="yellow", padding=(0, 1)))
+        for c, t in sorted(active, key=lambda x: -x[1].current_diff_pct):
+            alert.append(f"  ⚡ {c.upper()}: {t.current_diff_pct:.1f}% ", style="bold yellow")
+            alert.append(f"{t.direction} ({t.elapsed_secs}s)   ", style="yellow")
+        parts.append(Panel(alert, title="[bold]Divergences Active[/bold]",
+                           border_style="yellow", padding=(0, 1)))
 
-    # ── Recent log ───────────────────────────────────────────────────────────
-    if tracker.log_lines:
+    # ── Recent divergence log (merged across coins, newest first) ─────────────
+    merged: List[str] = []
+    for t in trackers.values():
+        merged.extend(t.log_lines)
+    # Both "[OPEN]  " and "[CLOSE] " are 8 chars; sort by the timestamp after.
+    merged.sort(key=lambda l: l[8:], reverse=True)
+    if merged:
         log_text = Text()
-        for line in tracker.log_lines[:8]:
-            style = "bold white" if line.startswith("[OPEN]") else "dim white"
+        for line in merged[:8]:
+            style = "bold white" if "[OPEN]" in line else "dim white"
             log_text.append(line + "\n", style=style)
-        parts.append(Panel(
-            log_text,
-            title="[bold]Divergence Log[/bold]",
-            border_style="dim",
-            padding=(0, 1),
-        ))
+        parts.append(Panel(log_text, title="[bold]Divergence Log[/bold]",
+                           border_style="dim", padding=(0, 1)))
 
     # ── Arbitrage trades + why-skipped ───────────────────────────────────────
     if executor is not None:
@@ -373,7 +352,10 @@ def main() -> None:
                         help="Enable arbitrage execution (dry-run unless --live is also set)")
     args = parser.parse_args()
 
-    console.rule("[bold]BTC 15-Minute Arbitrage Monitor[/bold]")
+    console.rule("[bold]Crypto 15-Minute Arbitrage Monitor[/bold]")
+
+    coins = [c.strip().lower() for c in os.getenv("ARB_COINS", "btc").split(",") if c.strip()]
+    console.print(f"Coins: [bold]{', '.join(c.upper() for c in coins)}[/bold]")
 
     # Clock sync (runs every CLOCK_SYNC_EVERY seconds in the loop too)
     console.print("Syncing clock...", end=" ")
@@ -408,14 +390,13 @@ def main() -> None:
     else:
         console.print("[dim]Arbitrage execution: OFF (monitor only). Use --trade to arm (dry-run), --live for real.[/dim]")
 
-    # Market discovery
+    # Market discovery (one market per coin per platform)
     console.print("Fetching markets...", end=" ")
-    poly_markets   = poly.fetch_btc_15m_markets(limit=MARKET_LIMIT)
-    kalshi_markets = kalshi.fetch_btc_15m_markets(limit=MARKET_LIMIT)
+    poly_markets   = poly.fetch_15m_markets(coins)
+    kalshi_markets = kalshi.fetch_15m_markets(coins)
     console.print(f"[green]OK[/green]  (PolyMarket: {len(poly_markets)}, Kalshi: {len(kalshi_markets)})")
 
-
-    # Start WebSocket feeds
+    # Start WebSocket feeds (each subscribes to ALL coins' tokens/tickers)
     poly_feed   = poly.PolyMarketFeed(poly_markets)
     kalshi_feed = kalshi.make_feed(kalshi_markets)
 
@@ -428,9 +409,11 @@ def main() -> None:
     else:
         console.print(f"Kalshi     WebSocket [yellow]skipped[/yellow] (no key — using REST)")
 
-    # Divergence tracker — logs gaps ≥4% to arb_log.txt and shows on screen
-    tracker = DivergenceTracker(log_path="arb_log.txt", threshold_pct=4.0)
-    console.print(f"Divergence threshold: [bold]4.0%[/bold]  →  arb_log.txt")
+    # One divergence tracker per coin — logs gaps ≥4% to arb_log.txt
+    DIV_THRESHOLD = float(os.getenv("ARB_DIVERGENCE_PCT", "4.0"))
+    trackers = {c: DivergenceTracker(log_path="arb_log.txt",
+                                     threshold_pct=DIV_THRESHOLD, label=c) for c in coins}
+    console.print(f"Divergence threshold: [bold]{DIV_THRESHOLD:.1f}%[/bold]  →  arb_log.txt")
     console.print("Press [bold]Ctrl+C[/bold] to stop.\n")
 
     # Tick interval: how fast the display loop runs.
@@ -476,14 +459,14 @@ def main() -> None:
                         rollover_pending = True
                         discovery_secs   = 0
                         # Pause divergence tracking until BOTH platforms have
-                        # rolled to the new window — comparing a new window's
-                        # price against the old window's would be a false signal.
-                        tracker.reset_warmup()   # also closes any open divergence
+                        # rolled to the new window (all coins roll together).
+                        for t in trackers.values():
+                            t.reset_warmup()   # also closes any open divergence
 
                 # Market re-discovery (every 60s normally; immediately on expiry)
                 if discovery_secs <= 0:
-                    new_poly   = poly.fetch_btc_15m_markets(limit=MARKET_LIMIT)
-                    new_kalshi = kalshi.fetch_btc_15m_markets(limit=MARKET_LIMIT)
+                    new_poly   = poly.fetch_15m_markets(coins)
+                    new_kalshi = kalshi.fetch_15m_markets(coins)
 
                     poly_changed = bool(new_poly) and \
                         [m["id"] for m in new_poly] != [m["id"] for m in poly_markets]
@@ -499,16 +482,15 @@ def main() -> None:
                             kalshi_feed.update_markets(kalshi_markets)
 
                     if rollover_pending:
-                        # We only leave rollover mode once the live window is no
-                        # longer expired (i.e. a genuinely new window is loaded).
                         still_expired = (_any_expired(poly_markets,   "end_date") or
                                          _any_expired(kalshi_markets, "close_time"))
                         if not still_expired:
                             rollover_pending = False
                             discovery_secs   = DISCOVERY_EVERY
-                            tracker.reset_warmup()   # fresh warmup for new window
+                            for t in trackers.values():
+                                t.reset_warmup()   # fresh warmup for new window
                         else:
-                            discovery_secs = ROLLOVER_RETRY   # poll again shortly
+                            discovery_secs = ROLLOVER_RETRY
                     else:
                         discovery_secs = DISCOVERY_EVERY
 
@@ -526,23 +508,23 @@ def main() -> None:
                     settlement.poll()
                     settle_secs = SETTLE_EVERY
 
-                # Divergence detection + arbitrage execution — skip while a
-                # window rollover is in progress (mismatched windows).
+                # Per-coin divergence + arbitrage — skip during rollover.
                 if not rollover_pending:
-                    poly_m   = poly_markets[0]   if poly_markets   else None
-                    kalshi_m = kalshi_markets[0] if kalshi_markets else None
+                    pby = {m.get("coin"): m for m in poly_markets}
+                    kby = {m.get("coin"): m for m in kalshi_markets}
+                    for coin, tracker in trackers.items():
+                        poly_m   = pby.get(coin)
+                        kalshi_m = kby.get(coin)
+                        tracker.update(
+                            poly_m.get("yes_price") if poly_m else None,
+                            kalshi_m.get("yes_mid") if kalshi_m else None,
+                        )
+                        if executor is not None and not tracker.warming_up:
+                            opp = executor.evaluate(poly_m, kalshi_m)
+                            if opp is not None:
+                                executor.execute(opp, poly_m, kalshi_m)
 
-                    tracker.update(
-                        poly_m.get("yes_price") if poly_m else None,
-                        kalshi_m.get("yes_mid") if kalshi_m else None,
-                    )
-
-                    if executor is not None and not tracker.warming_up:
-                        opp = executor.evaluate(poly_m, kalshi_m)
-                        if opp is not None:
-                            executor.execute(opp, poly_m, kalshi_m)
-
-                live.update(_build_display(poly_markets, kalshi_markets, tracker, executor, settlement, error))
+                live.update(_build_display(poly_markets, kalshi_markets, trackers, executor, settlement, error))
 
                 time.sleep(TICK)
                 discovery_secs  -= TICK
@@ -554,7 +536,7 @@ def main() -> None:
                 break
             except Exception as exc:
                 error = str(exc)
-                live.update(_build_display(poly_markets, kalshi_markets, tracker, executor, settlement, error))
+                live.update(_build_display(poly_markets, kalshi_markets, trackers, executor, settlement, error))
                 time.sleep(TICK)
 
     poly_feed.stop()

@@ -30,8 +30,9 @@ def _now_et_str() -> str:
 class DivergenceTracker:
     def __init__(self, log_path: str = "arb_log.txt",
                  threshold_pct: float = THRESHOLD_PCT,
-                 warmup_secs: int = 10) -> None:
+                 warmup_secs: int = 10, label: str = "") -> None:
         self.log_path      = log_path
+        self.label         = label.upper()   # coin tag for multi-coin display/logs
         self._threshold    = threshold_pct / 100.0
         self._warmup_secs  = warmup_secs
         self._ready_after  = _now_utc().timestamp() + warmup_secs
@@ -90,8 +91,9 @@ class DivergenceTracker:
                 self._peak_diff = diff
                 self._direction = direction
 
+                tag = f"{self.label} " if self.label else ""
                 line = (
-                    f"[OPEN]  {now_str} | "
+                    f"[OPEN]  {now_str} | {tag}"
                     f"diff={diff*100:.1f}% | "
                     f"Poly={poly_yes*100:.1f}%  Kalshi={kalshi_yes*100:.1f}% | "
                     f"{direction}"
@@ -140,8 +142,9 @@ class DivergenceTracker:
 
         duration = int((now_utc - self._start_utc).total_seconds()) if self._start_utc else 0
 
+        tag = f"{self.label} " if self.label else ""
         line = (
-            f"[CLOSE] {now_str} | "
+            f"[CLOSE] {now_str} | {tag}"
             f"diff={self._current_diff*100:.1f}% | "
             f"peak={self._peak_diff*100:.1f}% | "
             f"duration={duration}s | "

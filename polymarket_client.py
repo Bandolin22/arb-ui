@@ -68,14 +68,37 @@ def refresh_volumes(markets: List[Dict]) -> None:
             pass
 
 
+def fetch_15m_markets(coins) -> List[Dict]:
+    """Return the live 15m updown market for each coin (one per coin).
+
+    coins: iterable of slug prefixes, e.g. ["btc","eth","sol"].
+    Each returned market dict carries a "coin" field for pairing with Kalshi.
+    """
+    out: List[Dict] = []
+    for coin in coins:
+        m = _fetch_coin(coin.lower())
+        if m:
+            _populate_token_ids(m)
+            out.append(m)
+    return out
+
+
 def fetch_btc_15m_markets(limit: int = 10) -> List[Dict]:
-    """Return currently live BTC 15m updown markets (metadata + initial prices)."""
-    markets = _fetch_by_exact_slug()
-    if not markets:
-        markets = _fetch_by_tag_window()
-    for m in markets[:limit]:
-        _populate_token_ids(m)   # one REST call per market to get token IDs + initial price
-    return markets[:limit]
+    """Backward-compatible single-coin (BTC) helper."""
+    return fetch_15m_markets(["btc"])[:limit]
+
+
+def _fetch_coin(coin: str) -> Optional[Dict]:
+    """Fetch a single coin's live 15m updown market by exact slug."""
+    slug = f"{coin}-updown-15m-{_window_start_ts()}"
+    try:
+        resp = _session.get(f"{GAMMA_BASE}/events", params={"slug": slug}, timeout=10)
+        resp.raise_for_status()
+        data = resp.json()
+    except Exception:
+        return None
+    markets = _extract_markets(data if isinstance(data, list) else [], coin)
+    return markets[0] if markets else None
 
 
 # ---------------------------------------------------------------------------
@@ -243,50 +266,17 @@ def _window_start_ts() -> int:
     return int((_next_15m_boundary() - timedelta(minutes=15)).timestamp())
 
 
-def _fetch_by_exact_slug() -> List[Dict]:
-    slug = f"btc-updown-15m-{_window_start_ts()}"
-    try:
-        resp = _session.get(f"{GAMMA_BASE}/events", params={"slug": slug}, timeout=10)
-        resp.raise_for_status()
-        data = resp.json()
-    except Exception:
-        return []
-    return _extract_markets(data if isinstance(data, list) else [])
-
-
-def _fetch_by_tag_window() -> List[Dict]:
-    boundary = _next_15m_boundary()
-    try:
-        resp = _session.get(
-            f"{GAMMA_BASE}/events",
-            params={
-                "tag_id":       UPDOWN_TAG_ID,
-                "related_tags": "true",
-                "active":       "true",
-                "closed":       "false",
-                "end_date_min": (boundary - timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "end_date_max": (boundary + timedelta(minutes=3)).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "limit":        20,
-            },
-            timeout=15,
-        )
-        resp.raise_for_status()
-        data = resp.json()
-    except Exception:
-        return []
-    return _extract_markets(data if isinstance(data, list) else [])
-
-
-def _extract_markets(events: List[Dict]) -> List[Dict]:
+def _extract_markets(events: List[Dict], coin: str) -> List[Dict]:
+    prefix = f"{coin}-updown-15m-"
     out = []
     for event in events:
         for raw in event.get("markets") or []:
             slug = (raw.get("slug") or "").lower()
-            if "updown-15m-" not in slug or "btc" not in slug:
+            if prefix not in slug:
                 continue
             if raw.get("active") is not True or raw.get("closed") is not False:
                 continue
-            out.append(_parse_market(raw, event))
+            out.append(_parse_market(raw, event, coin))
     return out
 
 
@@ -336,10 +326,11 @@ def _to_float(value) -> Optional[float]:
         return None
 
 
-def _parse_market(raw: Dict, event: Dict) -> Dict:
+def _parse_market(raw: Dict, event: Dict, coin: str = "") -> Dict:
     event_slug = event.get("slug", "")
     return {
         "platform":     "PolyMarket",
+        "coin":         coin,
         "id":           raw.get("conditionId", ""),
         "question":     raw.get("question", ""),
         "event_slug":   event_slug,

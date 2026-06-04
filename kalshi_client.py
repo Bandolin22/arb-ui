@@ -49,12 +49,8 @@ KALSHI_BASE = "https://api.elections.kalshi.com/trade-api/v2"
 KALSHI_WS   = "wss://api.elections.kalshi.com/trade-api/ws/v2"
 KALSHI_WS_PATH = "/trade-api/ws/v2"
 
-# KXBTC15M — "BTC price up in next 15 mins?" — fifteen_min frequency, directly
-# comparable to PolyMarket's "Bitcoin Up or Down" updown-15m markets.
-_BTC_15M_SERIES = "KXBTC15M"
-
-# Fallback daily/hourly series (used if 15m markets are unavailable)
-_BTC_FALLBACK_SERIES = ["KXBTCD", "KXBTC"]
+# Each coin's 15-minute series is KX{COIN}15M ("… price up in next 15 mins?"),
+# directly comparable to PolyMarket's "{coin} Up or Down" updown-15m markets.
 
 
 # ---------------------------------------------------------------------------
@@ -283,23 +279,28 @@ class KalshiClient:
     # Market data (public endpoints — no auth required)
     # ------------------------------------------------------------------
 
-    def fetch_btc_15m_markets(self, limit: int = 10) -> List[Dict]:
-        """Return open KXBTC15M markets ('BTC price up in next 15 mins?').
+    def fetch_15m_markets(self, coins) -> List[Dict]:
+        """Return the live 15m market for each coin (one per coin).
 
-        Falls back to daily/hourly series when 15m markets are outside trading
-        hours or unavailable.
+        coins: iterable like ["btc","eth","sol"]. Each coin maps to series
+        KX{COIN}15M ('… price up in next 15 mins?'). Each returned market
+        carries a "coin" field for pairing with PolyMarket.
         """
-        markets = self._fetch_series(_BTC_15M_SERIES, limit)
+        out: List[Dict] = []
+        for coin in coins:
+            series = f"KX{coin.upper()}15M"
+            markets = self._fetch_series(series, limit=1)   # soonest-closing = current
+            if markets:
+                m = markets[0]
+                m["coin"] = coin.lower()
+                out.append(m)
+        return out
 
-        if not markets:
-            for series in _BTC_FALLBACK_SERIES:
-                markets = self._fetch_series(series, limit)
-                if markets:
-                    break
+    def fetch_btc_15m_markets(self, limit: int = 10) -> List[Dict]:
+        """Backward-compatible single-coin (BTC) helper."""
+        return self.fetch_15m_markets(["btc"])
 
-        return markets[:limit]
-
-    # Keep the old name as an alias for backward compatibility with monitor.py
+    # Alias kept for callers that used the older name.
     def fetch_btc_markets(self, limit: int = 10) -> List[Dict]:
         return self.fetch_btc_15m_markets(limit)
 
@@ -395,6 +396,7 @@ def _parse_market(raw: Dict) -> Dict:
 
     return {
         "platform": "Kalshi",
+        "coin": "",
         "ticker": raw.get("ticker", ""),
         "title": title,
         "yes_bid": bid_f,

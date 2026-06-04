@@ -62,7 +62,9 @@ class SettlementTracker:
 
     # ------------------------------------------------------------------
     def record_entry(self, poly: Dict, kalshi: Dict, opp,
-                     lead_qty: int, cover_qty: int) -> None:
+                     lead_qty: int, cover_qty: int,
+                     trade_id: str = "", coin: str = "",
+                     poly_status: str = "", kalshi_status: str = "") -> None:
         """Store a fired pair as a pending position to be settled later."""
         def leg_cost(leg, qty):
             c = leg.ask * qty
@@ -82,6 +84,10 @@ class SettlementTracker:
                            _close_ts(kalshi, "close_time")) + SETTLE_BUFFER_SECS
 
         rec = {
+            "trade_id":     trade_id,
+            "coin":         coin,
+            "poly_status":  poly_status,
+            "kalshi_status": kalshi_status,
             "entry_ts":     clock.now_utc().timestamp(),
             "settle_after": settle_after,
             "poly_id":      poly.get("id", ""),
@@ -149,12 +155,31 @@ class SettlementTracker:
 
         ts  = clock.now_utc().astimezone(ET).strftime("%m-%d %H:%M ET")
         tag = "WIN " if pnl > 0 else "LOSS"
+        tid = rec.get("trade_id", "")
+        coin = rec.get("coin", "")
         self._log(
-            f"[{tag}] {ts} | poly={poly_out} kalshi={kalshi_out}"
+            f"[{tag}] {ts} | {coin} #{tid} | poly={poly_out} kalshi={kalshi_out}"
             f"{'' if agree else '  ⚠ DISAGREE'} | "
             f"cost=${rec['cost']:.2f} payout=${payout:.2f} pnl=${pnl:+.2f} | "
             f"edge was {rec['edge']*100:+.1f}¢"
         )
+
+        # Write the realized result back to the trade ledger, linked by id, so
+        # arb_trades.txt shows entry → both order statuses → profit/loss.
+        result = "PROFIT" if pnl > 0 else "LOSS"
+        verdict = "agree" if agree else "DISAGREE ⚠"
+        full = clock.now_utc().astimezone(ET).strftime("%Y-%m-%d %I:%M:%S %p ET")
+        block = (
+            f"[RESULT #{tid}] {full} | {coin} | {result} {pnl:+.2f}\n"
+            f"    poly resolved {poly_out.upper()}, kalshi resolved {kalshi_out.upper()}  ({verdict})\n"
+            f"    entry orders: poly {rec.get('poly_status','?')} / kalshi {rec.get('kalshi_status','?')}\n"
+            f"    cost ${rec['cost']:.2f}  payout ${payout:.2f}  →  P&L ${pnl:+.2f}"
+        )
+        try:
+            with open("arb_trades.txt", "a", encoding="utf-8") as f:
+                f.write(block + "\n\n")
+        except OSError:
+            pass
 
     # ------------------------------------------------------------------
     def _poly_outcome(self, condition_id: str) -> Optional[str]:

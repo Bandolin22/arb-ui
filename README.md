@@ -1,0 +1,195 @@
+# Crypto 15-Minute Arbitrage Monitor — PolyMarket × Kalshi
+
+A proof-of-concept that monitors the **15-minute "price up or down"** crypto
+markets on **PolyMarket** and **Kalshi** in real time, detects cross-platform
+pricing arbitrage, and (optionally) places hedged paired orders.
+
+Both platforms list a binary YES/NO market on *"will this coin be higher at the
+end of the 15-minute window than at the start?"* When the two platforms price
+that question differently, you can buy YES on the cheaper side and NO on the
+other so that — if both windows resolve the same way — you collect ~\$1 for a
+combined cost under \$1. This tool finds, sizes, executes, and validates those
+opportunities.
+
+> ⚠️ **This places real money orders when run with `--live`.** Read the
+> [Safety](#safety) and [Caveats](#important-caveats) sections first. Default
+> mode is monitor-only; trading is opt-in and dry-run by default.
+
+---
+
+## Supported coins
+
+`btc`, `eth`, `xrp`, `sol`, `doge`, `bnb`, `hype` — all have 15-minute markets on
+both platforms. Choose any subset via `ARB_COINS` in `.env`.
+
+---
+
+## How it works
+
+| Concept | PolyMarket | Kalshi |
+|---|---|---|
+| Market | `{coin}-updown-15m-{window_start}` (Gamma/CLOB) | series `KX{COIN}15M` |
+| Live prices | CLOB **WebSocket** (book + price ticks) | ticker **WebSocket** |
+| Outcome | `outcomePrices` (Up/Down) | `result` (yes/no) |
+| Order | FOK market buy (`py-clob-client`) | marketable limit (`POST /portfolio/orders`) |
+| Auth | wallet private key (Polygon) | RSA **PSS** key (`KALSHI_KEY_ID` + PEM) |
+
+**Arbitrage logic** (see `arb_calculator.py`): for each coin the platform with
+the **lower YES price** is the *lead* (buy YES there); the higher-YES platform
+is the *cover* (buy NO). The fee-weighted cost `W = w(lead_yes) + w(cover_no)`
+where `w(p,f)=p·(1+f·(1−p))`. The **edge** is `1 − W` (guaranteed profit per
+contract). An order fires only when `edge ≥ ARB_EDGE` and all liquidity /
+freshness / timing guards pass.
+
+**Execution is PolyMarket-first**: the Poly leg (the thin, fail-prone book) is
+placed first via fill-or-kill; the Kalshi leg is placed **only after Poly
+confirms a fill**. If Poly is killed, nothing is placed on Kalshi — you are
+never left with a naked one-sided position.
+
+---
+
+## Project layout
+
+| File | Purpose |
+|---|---|
+| `monitor.py` | Main entry point — live multi-coin monitor + arbitrage loop |
+| `polymarket_client.py` | PolyMarket market data (Gamma discovery + CLOB WebSocket feed) |
+| `kalshi_client.py` | Kalshi market data (REST discovery + WebSocket feed, RSA-PSS auth) |
+| `polymarket_orders.py` | PolyMarket FOK order placement |
+| `kalshi_orders.py` | Kalshi order placement + fee estimate |
+| `arbitrage.py` | Arb detection, sizing, Poly-first paired execution, skip-reason tracking |
+| `arb_calculator.py` | Fee-weighted profit / break-even math (reference model) |
+| `divergence.py` | Per-coin YES%-gap tracker → `arb_log.txt` |
+| `settlement.py` | Records fired pairs, fetches real resolutions, computes realized P&L → `settlements.txt` |
+| `compare_results.py` | **Standalone** historical outcome-agreement analysis (1/3/7 days) |
+| `clock.py` | Clock-drift correction (anchors to server time) |
+
+**Runtime output files** (git-ignored): `arb_trades.txt` (orders fired),
+`arb_rejects.txt` (skipped setups + reason), `arb_log.txt` (divergences),
+`settlements.txt` (realized P&L), `settlement_pending.json` (unsettled pairs).
+
+---
+
+## Setup
+
+Requires **Python ≥ 3.9.10** (`py-clob-client` needs it; this project was built
+on Python 3.11).
+
+```bash
+cd arb
+python3.11 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env        # then fill in credentials (see below)
+```
+
+### Credentials (`.env`)
+
+**Kalshi (required for prices' WebSocket + orders):**
+- `KALSHI_KEY_ID` — UUID from Kalshi → Settings → API Keys
+- `KALSHI_PRIVATE_KEY` — the PKCS#1/PKCS#8 PEM, inline with `\n` for newlines
+  (or `KALSHI_PRIVATE_KEY_PATH` pointing at a `.pem` file)
+
+> Market *data* is public; the key enables the Kalshi WebSocket and order placement.
+
+**PolyMarket wallet (required only for order placement):**
+- `PK` — Polygon wallet private key holding USDC
+- `FUNDER_ADDRESS` — funding/proxy address (email/magic wallets); blank for a plain EOA
+- `SIGNATURE_TYPE` — `0` EOA, `1` email/magic proxy, `2` browser proxy
+- `CLOB_API_KEY` / `CLOB_SECRET` / `CLOB_PASS_PHRASE` — optional; auto-derived from `PK` on first run (printed to console — paste them back in to skip re-deriving)
+
+---
+
+## Usage
+
+```bash
+source .venv/bin/activate
+
+# 1) Monitor only — live prices, divergences, no trading
+python monitor.py
+
+# 2) Arbitrage armed, DRY-RUN — simulates orders, logs them, settles for real
+python monitor.py --trade
+
+# 3) LIVE — places real orders (real money)
+python monitor.py --trade --live
+```
+
+`--trade` alone never spends money: it simulates fills, writes to
+`arb_trades.txt`, and still validates outcomes via the settlement logger.
+`--live` is required for real orders.
+
+### Historical agreement analysis
+
+```bash
+python compare_results.py                                 # all coins, 1/3/7 days
+python compare_results.py --coins btc,eth --periods 1,3,7
+```
+Reports, per coin, the % of 15-minute windows where **both platforms resolved
+the same direction** — the single most important feasibility metric (see below).
+
+---
+
+## Configuration (`.env`)
+
+| Variable | Meaning | Example |
+|---|---|---|
+| `ARB_COINS` | Coins to monitor/trade | `btc,eth,sol` |
+| `ARB_DIVERGENCE_PCT` | YES%-gap to log a divergence | `4.0` |
+| `ARB_LEAD` | Lead-leg policy: `auto` (larger-ask leg; cover = cheaper = sizing anchor), `poly`, or `kalshi` | `auto` |
+| `ARB_EDGE` | Min guaranteed profit per contract to fire (1−W) | `0.05` (=5¢) |
+| `ARB_CONTRACTS` | Hedge size in contracts | `5` |
+| `ARB_BET_USDC` | If > 0, size the **cover (hedge)** leg by USD; lead matches the contract count | `10` |
+| `ARB_SLIPPAGE` | Pay up to `ask + this` to cross the book | `0.01` |
+| `ARB_MAX_ORDERS` | Max paired entries per window | `1` |
+| `ARB_AVOID_MIN/MAX` | Skip when **either** leg's price is in this high-fee band | `0.50` / `0.75` |
+| `ARB_POLY_FEE` / `ARB_KALSHI_FEE` | Fees used in the math | `0.0` / `0.07` |
+| `ARB_NEAR_EXPIRY_SECS` | No entry within N s of window close | `40` |
+| `ARB_MIN_AGE_SECS` | No entry in first N s of a window | `40` |
+| `ARB_MIN_POLY_VOLUME` | Skip PolyMarket markets thinner than this (USDC) | `500` |
+| `ARB_MIN_KALSHI_VOLUME` | Skip Kalshi markets thinner than this (contracts) | `100` |
+| `ARB_MAX_STALENESS` | Skip if Poly price hasn't ticked in N s | `15` |
+
+---
+
+## Safety
+
+- **Dry-run by default.** Real orders require `--live`.
+- **PolyMarket-first execution** prevents naked one-sided fills.
+- **Liquidity guards** (`ARB_MIN_*_VOLUME`) skip markets too thin to fill —
+  set `ARB_MIN_POLY_VOLUME` to a realistic value (e.g. `500`) for live trading.
+- **Freshness guard** skips a PolyMarket price that hasn't updated recently.
+- **Timing guards** avoid the first/last ~40 s of a window (price instability
+  and the settlement-offset danger zone).
+- **Skip-reason logging** (`arb_rejects.txt` + on-screen) shows exactly why a
+  setup didn't fire.
+
+---
+
+## Important caveats
+
+This is **not risk-free arbitrage.** Two structural facts create residual risk:
+
+1. **~32-second window offset** — Kalshi's 15-minute window starts/ends ~32 s
+   after PolyMarket's, so the two contracts cover slightly different intervals.
+2. **Different settlement oracles** — PolyMarket uses Chainlink; Kalshi uses CF
+   Benchmarks BRTI (60-second average). They can resolve differently.
+
+Run `compare_results.py` to quantify this: in sampling, **BTC's two platforms
+agreed only ~93%** of the time over 15-minute windows (≈7 disagreements per
+day), while ETH was ~98%. A hedged pair only pays cleanly when both windows
+agree, so your captured edge must exceed what the disagreements cost. **Use the
+agreement rate as your coin-selection filter**, and validate with the settlement
+logger (`--trade` dry-run) across many windows before going live.
+
+Also note: PolyMarket's 15-minute books are often **thin/illiquid**, so genuine
+fillable opportunities may be rare — the liquidity guards will (correctly) skip
+most of them.
+
+---
+
+## Disclaimer
+
+For research and educational use on your own authorized accounts. Trading
+prediction markets risks loss of capital. Validate thoroughly in dry-run; you
+are responsible for any live orders this software places.
