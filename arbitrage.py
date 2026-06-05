@@ -144,7 +144,8 @@ class ArbExecutor:
         # Reasons that mean "would have been an arb but a guard blocked it".
         self._near_miss = {"avoid_band", "illiquid_poly", "illiquid_kalshi",
                            "stale", "near_expiry", "just_opened", "max_orders",
-                           "box_full", "no_balance", "box_leg_costly", "box_agree"}
+                           "box_full", "no_balance", "box_leg_costly", "box_agree",
+                           "box_leg_tiny"}
 
     def _reject(self, reason: str, detail: str = "") -> None:
         self.last_reject = f"{reason}" + (f" ({detail})" if detail else "")
@@ -367,10 +368,21 @@ class ArbExecutor:
                 self._reject("box_leg_costly",
                              f"{platform} {leg.side} @ {leg.ask:.2f} > {self.box_hedge_max_leg:.2f}")
                 continue
+            # Don't complete a set whose missing quarter is so cheap that buying
+            # `qty` of it falls under Polymarket's $1 minimum — the min would
+            # inflate the order into far MORE than qty contracts (e.g. 3 wanted,
+            # but $1 / $0.01 = 100 bought). And a leg that cheap means the leg we
+            # already hold on that platform is ~certain to win, so the set needs
+            # no completing. (Kalshi has no $1 notional min, so it's exempt.)
+            if platform == "poly" and qty * leg.ask < POLY_MIN_USDC:
+                self._reject("box_leg_tiny",
+                             f"poly {leg.side} {qty}×{leg.ask:.2f}=${qty*leg.ask:.2f} "
+                             f"< ${POLY_MIN_USDC:.0f} min — would overbuy; side already ~won")
+                continue
             if not self.dry_run and not self._hedge_leg_affordable(platform, leg, qty):
                 continue
             res, filled = self._place_leg(leg, qty)
-            f = int(math.floor(filled))
+            f = min(qty, int(math.floor(filled)))   # never lock more than asked
             if f > 0:
                 locked[platform] += f
                 self._bal_ts = 0.0
@@ -539,9 +551,10 @@ class ArbExecutor:
         poly_res, poly_shares = self._place_leg(poly_leg, qty)
         poly_status = poly_res.get("status", "?")
 
-        # 2) Kalshi ONLY if Poly actually filled, sized to the REAL Poly fill
-        #    (floor of shares received — never hedge more than we hold on Poly).
-        hedge_qty = int(math.floor(poly_shares))
+        # 2) Kalshi ONLY if Poly actually filled, sized to the REAL Poly fill —
+        #    floor of shares received (never hedge more than we hold on Poly),
+        #    capped at the requested qty (an overfill can't inflate the box).
+        hedge_qty = min(qty, int(math.floor(poly_shares)))
         if hedge_qty >= 1:
             kalshi_res, _ = self._place_leg(kalshi_leg, hedge_qty)
             kalshi_ok = kalshi_res.get("status") in ("PLACED", "DRY-RUN")
@@ -659,7 +672,13 @@ class ArbExecutor:
         """
         max_price = min(0.99, leg.ask + self.slippage)
         if leg.platform == "poly":
-            usdc = max(POLY_MIN_USDC, round(qty * leg.ask, 2))
+            # Budget by the LIMIT price (ask+slippage), not the ask. Polymarket
+            # orders are USDC-amount-based, so sizing at the ask under-fills when
+            # the order fills at the limit (e.g. 4×$0.85=$3.40 buys only 3.95
+            # shares at a $0.86 fill → floors to 3). Budgeting at the limit means
+            # a limit-fill yields the full `qty` whole contracts; the FAK still
+            # only pays the best price ≤ limit, so it costs no more when cheaper.
+            usdc = max(POLY_MIN_USDC, round(qty * max_price, 2))
             res = self._poly.place_fok_buy(
                 token_id=leg.token_id, usdc_amount=usdc,
                 max_price=max_price, label=f"{leg.role}",
