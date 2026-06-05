@@ -530,6 +530,18 @@ class ArbExecutor:
         else:
             qty = base_qty
 
+        # Polymarket's $1 MINIMUM distorts sizing on a cheap Poly leg: if `qty`
+        # of it costs under $1, the order's floor buys MORE Poly contracts than
+        # qty (e.g. 4 × $0.15 → bumped to $1 buys ~7), and Kalshi — sized to qty
+        # — under-hedges, leaving the excess Poly naked (the −$0.93 loss). For a
+        # NEW position, bump qty so the Poly leg clears $1 on its own, keeping
+        # both legs matched. (Skip a box 'complete', which must match the
+        # outstanding side exactly.)
+        if box_action != "complete":
+            poly_lim = min(0.99, poly_leg.ask + self.slippage)
+            if poly_lim > 0 and qty * poly_lim < POLY_MIN_USDC:
+                qty = max(qty, math.ceil(POLY_MIN_USDC / poly_lim))
+
         # BALANCE GATE (live only): verify BOTH platforms can fund their leg
         # BEFORE placing anything. The naked-leg loss happened when Poly filled
         # but Kalshi had no balance to hedge — so if either side is short we
