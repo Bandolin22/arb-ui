@@ -581,6 +581,12 @@ def main() -> None:
                             if opp is not None:
                                 executor.execute(opp, poly_m, kalshi_m)
 
+                    # Defensive: complete any one-sided box before its window
+                    # closes (box mode only) so it can't take the full
+                    # disagreement loss.
+                    if executor is not None:
+                        executor.force_complete_open_boxes(pby, kby)
+
                 # Render only every REFRESH_SECS so a remote console stays calm.
                 if render_secs <= 0:
                     _render(_build_display(poly_markets, kalshi_markets,

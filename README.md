@@ -176,6 +176,9 @@ the same direction** — the single most important feasibility metric (see below
 | `ARB_DIVERGENCE_PCT` | YES%-gap to log a divergence | `4.0` |
 | `ARB_LEAD` | Lead policy: `higher`/`auto`, `lower`, `both`/`symmetric` (equal legs), `box` (two-sided lock), `poly`, `kalshi` | `auto` |
 | `ARB_BOX_MAX_OPEN` | `box` mode: max one-sided contracts before the box must complete (caps directional risk) | `5` |
+| `ARB_BOX_FORCE_COMPLETE_SECS` | `box` mode: start hedging a one-sided box this many seconds before close (done early — the last ~60s is often unfillable) | `150` |
+| `ARB_BOX_HEDGE_MARGIN` | `box` mode: only hedge when still in doubt — skip if both YES are decisively same-side of 0.5 by this margin (keep profit) | `0.15` |
+| `ARB_BOX_HEDGE_MAX_LEG` | `box` mode: don't buy a completing leg priced above this | `0.90` |
 | `ARB_EDGE` | Min guaranteed profit per contract to fire (1−W) | `0.05` (=5¢) |
 | `ARB_CONTRACTS` | Hedge size in contracts | `5` |
 | `ARB_BET_USDC` | If > 0, size the **cover (hedge)** leg by USD; lead matches the contract count | `10` |

@@ -86,6 +86,24 @@ class ArbExecutor:
         # completed (caps directional risk while waiting for the gap to reverse).
         self.box_max_open = int(os.getenv("ARB_BOX_MAX_OPEN", str(self.contracts)))
         self._box: dict = {}   # window key → {"PY_KN": contracts, "PN_KY": contracts}
+        # Defensive box hedging: if a box is still one-sided this many seconds
+        # before the window's end, buy the missing opposite legs. Done EARLY
+        # (default 150s, not the last minute) because the final ~60s of a 15m
+        # market is often unfillable. Buys both missing quarters when it can
+        # (full, risk-free box); if only one platform fills, that platform's set
+        # is still locked (half box) — capping the disagreement loss at the $1
+        # floor instead of $0.
+        self.box_force_secs     = int(os.getenv("ARB_BOX_FORCE_COMPLETE_SECS", "150"))
+        # Skip completing a leg whose price has already run past this — a
+        # near-certain outcome leg isn't worth buying just to lock a set.
+        self.box_hedge_max_leg  = float(os.getenv("ARB_BOX_HEDGE_MAX_LEG", "0.90"))
+        # Only hedge when the outcome is still in doubt (disagreement is likely).
+        # If BOTH platforms' YES are decisively on the same side — past 0.5 by at
+        # least this margin — they'll almost certainly settle the same, so keep
+        # the profitable one-sided position instead of paying to hedge. 0 = always.
+        self.box_hedge_margin = float(os.getenv("ARB_BOX_HEDGE_MARGIN", "0.15"))
+        self._box_force_ts: dict = {}   # window key → last hedge attempt
+        self._hedge_locked: dict = {}   # window key → {"poly":n,"kalshi":n,"credited":n}
         self.slippage    = float(os.getenv("ARB_SLIPPAGE", "0.04"))       # price = ask + this
         self.poly_fee    = float(os.getenv("ARB_POLY_FEE", "0.0"))        # ~0 on Polymarket
         self.kalshi_fee  = float(os.getenv("ARB_KALSHI_FEE", str(TAKER_RATE)))
@@ -126,7 +144,7 @@ class ArbExecutor:
         # Reasons that mean "would have been an arb but a guard blocked it".
         self._near_miss = {"avoid_band", "illiquid_poly", "illiquid_kalshi",
                            "stale", "near_expiry", "just_opened", "max_orders",
-                           "box_full", "no_balance"}
+                           "box_full", "no_balance", "box_leg_costly", "box_agree"}
 
     def _reject(self, reason: str, detail: str = "") -> None:
         self.last_reject = f"{reason}" + (f" ({detail})" if detail else "")
@@ -249,6 +267,221 @@ class ArbExecutor:
             lead, cover = (yes_leg, no_leg) if yes_leg.ask >= no_leg.ask else (no_leg, yes_leg)
         lead.role, cover.role = "lead", "cover"
         return lead, cover
+
+    # ------------------------------------------------------------------
+    def force_complete_open_boxes(self, pby: Dict, kby: Dict) -> None:
+        """Near each window's close, complete any still-one-sided box by buying
+        the missing opposite legs — even at break-even — so an un-matched
+        position can't take the full disagreement loss. Skipped if completion
+        would cost more than ARB_BOX_FORCE_MAX_COST per contract.
+
+        Call once per tick (box mode only). It reuses execute()'s completion
+        path, so the same poly-first ordering, balance gate, and box accounting
+        apply. Bypasses only the opportunistic edge/avoid-band gates — this is a
+        defensive hedge, not a profit trade.
+        """
+        if not self.box_mode or self.box_force_secs <= 0:
+            return
+        for coin, poly in pby.items():
+            kalshi = kby.get(coin)
+            if not poly or not kalshi:
+                continue
+            key = self._key(poly, kalshi)
+            box = self._box.get(key)
+            if not box:
+                continue
+            exposed = box["PY_KN"] - box["PN_KY"]   # +ve = long PY_KN, -ve = long PN_KY
+            if exposed == 0:
+                continue
+
+            secs_left = self._secs_to_close(poly, kalshi)
+            if secs_left is None or secs_left > self.box_force_secs or secs_left < 3:
+                continue
+            # Only hedge if the result is still in doubt. When both platforms'
+            # YES sit decisively on the SAME side of 0.5 (by box_hedge_margin),
+            # they'll almost certainly agree → keep the profit, skip the hedge.
+            # Split sides or either price near 0.5 → uncertain → hedge.
+            if self.box_hedge_margin > 0:
+                py = poly.get("yes_price")
+                ky = kalshi.get("yes_mid")
+                if py is not None and ky is not None:
+                    m = self.box_hedge_margin
+                    both_up   = py >= 0.5 + m and ky >= 0.5 + m
+                    both_down = py <= 0.5 - m and ky <= 0.5 - m
+                    if both_up or both_down:
+                        self._reject("box_agree",
+                                     f"both {'UP' if both_up else 'DOWN'} "
+                                     f"(py {py:.2f}/ky {ky:.2f}) — keep profit")
+                        continue
+
+            # Throttle retries so a partial fill doesn't spam orders every tick.
+            now = time.time()
+            if now - self._box_force_ts.get(key, 0) < 3.0:
+                continue
+            self._box_force_ts[key] = now
+
+            self._hedge_box(key, coin, poly, kalshi, exposed, secs_left)
+
+    def _hedge_box(self, key, coin: str, poly: Dict, kalshi: Dict,
+                   exposed: int, secs_left: float) -> None:
+        """Lock the disagreement loss on a one-sided box by buying the missing
+        opposite quarters. Buys the CHEAPER missing quarter first; takes whatever
+        fills. If both platforms fill → full risk-free box; if only one fills →
+        that platform's $1 set is locked (half box), capping the loss at the $1
+        floor. Each leg only reduces risk, so they're placed independently."""
+        need   = abs(exposed)
+        locked = self._hedge_locked.setdefault(key, {"poly": 0, "kalshi": 0, "credited": 0})
+        poly_need   = need - locked["poly"]
+        kalshi_need = need - locked["kalshi"]
+        if poly_need <= 0 and kalshi_need <= 0:
+            return   # already fully hedged
+
+        # The two missing quarters that complete each platform's $1 set.
+        if exposed > 0:    # hold Poly YES + Kalshi NO → lock with Poly NO / Kalshi YES
+            poly_leg = Leg("hedge", "poly", "no", poly.get("no_ask"),
+                           token_id=poly.get("no_token_id", ""), fee=self.poly_fee)
+            kalshi_leg = Leg("hedge", "kalshi", "yes", kalshi.get("yes_ask"),
+                             ticker=kalshi.get("ticker", ""), fee=self.kalshi_fee)
+        else:              # hold Poly NO + Kalshi YES → lock with Poly YES / Kalshi NO
+            poly_leg = Leg("hedge", "poly", "yes", poly.get("yes_ask"),
+                           token_id=poly.get("yes_token_id", ""), fee=self.poly_fee)
+            kbid = kalshi.get("yes_bid")
+            kalshi_leg = Leg("hedge", "kalshi", "no",
+                             round(1.0 - kbid, 4) if kbid is not None else None,
+                             ticker=kalshi.get("ticker", ""), fee=self.kalshi_fee)
+        if poly_leg.ask is None or kalshi_leg.ask is None:
+            return
+
+        if not self.dry_run:
+            self._refresh_balances()
+
+        # Cheaper missing quarter first — best protection per $ and most fillable.
+        plan = []
+        if poly_need   > 0: plan.append(("poly",   poly_leg,   poly_need))
+        if kalshi_need > 0: plan.append(("kalshi", kalshi_leg, kalshi_need))
+        plan.sort(key=lambda x: x[1].ask)
+
+        placed = []
+        for platform, leg, qty in plan:
+            if leg.ask > self.box_hedge_max_leg:
+                self._reject("box_leg_costly",
+                             f"{platform} {leg.side} @ {leg.ask:.2f} > {self.box_hedge_max_leg:.2f}")
+                continue
+            if not self.dry_run and not self._hedge_leg_affordable(platform, leg, qty):
+                continue
+            res, filled = self._place_leg(leg, qty)
+            f = int(math.floor(filled))
+            if f > 0:
+                locked[platform] += f
+                self._bal_ts = 0.0
+                placed.append((platform, leg, f, res))
+
+        if not placed:
+            return
+        if self.paused:                 # a leg got placed → balances are usable
+            self.paused, self.pause_reason = False, ""
+
+        # Credit any NEW fully-locked pairs (both platforms) to the box tally so
+        # `exposed` shrinks and settlement sees a completed opposite pair.
+        full = min(locked["poly"], locked["kalshi"])
+        new_full = full - locked["credited"]
+        if new_full > 0:
+            opp_dir = "PN_KY" if exposed > 0 else "PY_KN"
+            self._box[key][opp_dir] += new_full
+            locked["credited"] = full
+            if self._settlement is not None:
+                opp = self._completion_opp(poly, kalshi, exposed)
+                if opp is not None:
+                    self._settlement.record_entry(
+                        poly, kalshi, opp, lead_qty=new_full, cover_qty=new_full,
+                        trade_id=uuid.uuid4().hex[:6], coin=coin,
+                        poly_status="PLACED", kalshi_status="PLACED")
+
+        self._record_hedge(coin, need, locked, placed, secs_left)
+
+    def _hedge_leg_affordable(self, platform: str, leg: Leg, qty: int) -> bool:
+        """True if the wallet can fund this single hedge leg (pauses + rejects if not)."""
+        if platform == "poly":
+            need_usd = max(POLY_MIN_USDC, qty * (leg.ask + self.slippage))
+            if self._bal_poly_usdc is not None and self._bal_poly_usdc < need_usd:
+                self.paused, self.pause_reason = True, f"poly ${self._bal_poly_usdc:.2f} < ${need_usd:.2f} (hedge)"
+                self._reject("no_balance", self.pause_reason)
+                return False
+        else:
+            pc = max(1, min(99, int(round((leg.ask + self.slippage) * 100))))
+            need_c = qty * pc + estimate_fee_cents(pc, qty)
+            if self._bal_kalshi_cents is None or self._bal_kalshi_cents < need_c:
+                self.paused, self.pause_reason = True, f"kalshi hedge needs ${need_c/100:.2f}"
+                self._reject("no_balance", self.pause_reason)
+                return False
+        return True
+
+    def _record_hedge(self, coin: str, need: int, locked: Dict,
+                      placed: list, secs_left: float) -> None:
+        full = min(locked["poly"], locked["kalshi"])
+        kind = "FULL box (risk-free)" if full >= need else "HALF box ($1 floor — one side)"
+        legs = "   ".join(f"{p}.{leg.side} ×{f} @ {leg.ask:.2f}" for p, leg, f, _ in placed)
+        ts = clock.now_utc().astimezone(ET).strftime("%Y-%m-%d %I:%M:%S %p ET")
+        line = (f"[HEDGE {coin}] {ts}  ({secs_left:.0f}s to close)  → {kind}\n"
+                f"    bought: {legs}\n"
+                f"    locked: poly {locked['poly']}/{need}  kalshi {locked['kalshi']}/{need}")
+        self.log_lines.insert(0, f"[HEDGE {coin}] {kind}  "
+                                 f"poly {locked['poly']}/{need} kalshi {locked['kalshi']}/{need}")
+        self.log_lines = self.log_lines[:30]
+        try:
+            with open("arb_trades.txt", "a", encoding="utf-8") as f:
+                f.write(line + "\n\n")
+        except OSError:
+            pass
+
+    def _completion_opp(self, poly: Dict, kalshi: Dict, exposed: int) -> Optional["Opportunity"]:
+        """Build the Opportunity for the direction that COMPLETES the box, given
+        the current one-sided `exposed` count. execute()'s box logic then sizes
+        it to the outstanding exposure and marks it a 'complete'."""
+        if exposed > 0:
+            # Long PY_KN → need PN_KY: Kalshi YES + Poly NO.
+            yes_ask = kalshi.get("yes_ask")
+            no_ask  = poly.get("no_ask")
+            if yes_ask is None or no_ask is None:
+                return None
+            yes_leg = Leg("", "kalshi", "yes", yes_ask,
+                          ticker=kalshi.get("ticker", ""), fee=self.kalshi_fee)
+            no_leg  = Leg("", "poly", "no", no_ask,
+                          token_id=poly.get("no_token_id", ""), fee=self.poly_fee)
+            direction = "PN_KY"
+        else:
+            # Long PN_KY → need PY_KN: Poly YES + Kalshi NO.
+            yes_ask = poly.get("yes_ask")
+            ybid    = kalshi.get("yes_bid")
+            if yes_ask is None or ybid is None:
+                return None
+            yes_leg = Leg("", "poly", "yes", yes_ask,
+                          token_id=poly.get("yes_token_id", ""), fee=self.poly_fee)
+            no_leg  = Leg("", "kalshi", "no", round(1.0 - ybid, 4),
+                          ticker=kalshi.get("ticker", ""), fee=self.kalshi_fee)
+            direction = "PY_KN"
+        lead, cover = self._assign_lead_cover(yes_leg, no_leg)
+        gate_qty = abs(exposed)
+        cost = self._pair_cost(yes_leg, no_leg, gate_qty)
+        edge = round((gate_qty - cost) / gate_qty, 6) if gate_qty else 0.0
+        return Opportunity(W=round(1.0 - edge, 6), edge=edge,
+                           lead=lead, cover=cover, direction=direction)
+
+    def _secs_to_close(self, poly: Dict, kalshi: Dict) -> Optional[float]:
+        """Seconds until the EARLIER of the two windows closes (None if unknown)."""
+        now = clock.now_utc()
+        best = None
+        for m, k in ((poly, "end_date"), (kalshi, "close_time")):
+            t = m.get(k, "")
+            if not t:
+                return None
+            try:
+                dt = datetime.fromisoformat(t.replace("Z", "+00:00"))
+            except Exception:
+                return None
+            s = (dt - now).total_seconds()
+            best = s if best is None else min(best, s)
+        return best
 
     # ------------------------------------------------------------------
     def execute(self, opp: Opportunity, poly: Dict, kalshi: Dict) -> Dict:
