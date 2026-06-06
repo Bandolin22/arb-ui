@@ -39,6 +39,7 @@ from zoneinfo import ZoneInfo
 import clock
 from arb_calculator import TAKER_RATE          # 0.07 — reference fee model
 from kalshi_orders import estimate_fee_cents
+from kalshi_client import book_fillable         # in-memory WS order-book check
 
 ET = ZoneInfo("America/New_York")
 POLY_MIN_USDC = 1.0   # PolyMarket minimum order notional
@@ -152,7 +153,7 @@ class ArbExecutor:
         self._near_miss = {"avoid_band", "illiquid_poly", "illiquid_kalshi",
                            "stale", "near_expiry", "just_opened", "max_orders",
                            "box_full", "no_balance", "box_leg_costly", "box_agree",
-                           "box_leg_tiny", "poly_min", "box_closing"}
+                           "box_leg_tiny", "poly_min", "box_closing", "kalshi_thin"}
 
     def _reject(self, reason: str, detail: str = "") -> None:
         self.last_reject = f"{reason}" + (f" ({detail})" if detail else "")
@@ -610,6 +611,34 @@ class ArbExecutor:
             if self.paused:                      # balances recovered → resume
                 self.paused = False
                 self.pause_reason = ""
+
+        # KALSHI FEASIBILITY GATE — confirm the hedge can actually fill BEFORE we
+        # commit Poly. Kalshi's 15m book often empties in the last ~2 min (and can
+        # move past our price), so placing Poly first without this check is what
+        # leaves a naked leg. Reads the live book; proceeds only if there's enough
+        # depth at an acceptable price. Fails CLOSED (no book → no Poly order).
+        kslip = self.kalshi_max_slip if self.kalshi_market else self.slippage
+        kcap = max(1, min(99, int(round((kalshi_leg.ask + kslip) * 100))))
+        book = kalshi.get("book")
+        book_ts = kalshi.get("book_ts", 0)
+        if book and (time.time() - book_ts) <= 30:
+            # In-memory WS book — zero latency, used every time the feed is live.
+            ok, avail, best = book_fillable(book, kalshi_leg.side, qty, kcap)
+            src = "ws"
+        elif hasattr(self._kalshi, "kalshi_fillable"):
+            # Cold start / reconnect: book not arrived yet → one-off REST check.
+            ok, avail, best = self._kalshi.kalshi_fillable(
+                kalshi_leg.ticker, kalshi_leg.side, qty, kcap)
+            src = "rest"
+        else:
+            ok, avail, best, src = True, qty, None, "none"   # can't verify (test mock)
+        if not ok:
+            self._reject("kalshi_thin",
+                         f"{kalshi_leg.side} need {qty}≤{kcap}¢ — book[{src}] has "
+                         f"{avail} (best ask {best}¢)")
+            return {"poly": {"status": "SKIPPED (kalshi not fillable — no naked leg placed)"},
+                    "kalshi": {"status": f"SKIPPED (book thin {avail}/{qty} @ ≤{kcap}¢ / best {best}¢)"},
+                    "filled": 0, "trade_id": trade_id}
 
         # 1) PolyMarket FIRST (FAK — fills the available size, never naked-Kalshi)
         poly_res, poly_shares = self._place_leg(poly_leg, qty)

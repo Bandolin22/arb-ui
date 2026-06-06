@@ -30,6 +30,7 @@ import json
 import logging
 import os
 import threading
+import time
 from typing import Dict, List, Optional
 from urllib.parse import urlparse
 
@@ -139,7 +140,8 @@ class KalshiFeed:
                 continue
 
             sub_msg = {"id": 1, "cmd": "subscribe",
-                       "params": {"channels": ["ticker"], "market_tickers": tickers}}
+                       "params": {"channels": ["ticker", "orderbook_delta"],
+                                  "market_tickers": tickers}}
             try:
                 async with websockets.connect(
                     KALSHI_WS,
@@ -168,8 +170,13 @@ class KalshiFeed:
                         except Exception:
                             continue
 
-                        if msg.get("type") == "ticker":
+                        mtype = msg.get("type")
+                        if mtype == "ticker":
                             self._on_ticker(msg.get("msg", {}))
+                        elif mtype == "orderbook_snapshot":
+                            self._on_orderbook(msg.get("msg", {}), snapshot=True)
+                        elif mtype == "orderbook_delta":
+                            self._on_orderbook(msg.get("msg", {}), snapshot=False)
                     else:
                         return   # stop requested
 
@@ -211,6 +218,47 @@ class KalshiFeed:
                 market["volume"] = float(vol)
             except (TypeError, ValueError):
                 pass
+
+    def _on_orderbook(self, data: dict, snapshot: bool) -> None:
+        """Maintain a live local order book on market["book"] from the
+        orderbook_delta channel, so feasibility can be checked in-memory with
+        zero latency. book = {"yes": {price¢: size}, "no": {price¢: size}} of
+        resting bids."""
+        ticker = data.get("market_ticker", "")
+        market = next((m for m in self._markets if m.get("ticker") == ticker), None)
+        if not market:
+            return
+
+        if snapshot:
+            book = {"yes": {}, "no": {}}
+            for sd in ("yes", "no"):
+                for lvl in data.get(sd) or []:
+                    try:
+                        p, sz = int(lvl[0]), int(lvl[1])
+                    except (TypeError, ValueError, IndexError):
+                        continue
+                    if sz > 0:
+                        book[sd][p] = sz
+            market["book"] = book
+        else:
+            book = market.get("book")
+            if book is None:
+                book = market["book"] = {"yes": {}, "no": {}}
+            sd = data.get("side")
+            if sd not in ("yes", "no"):
+                return
+            try:
+                p = int(data.get("price"))
+                d = int(data.get("delta"))
+            except (TypeError, ValueError):
+                return
+            lvl = book[sd].get(p, 0) + d
+            if lvl > 0:
+                book[sd][p] = lvl
+            else:
+                book[sd].pop(p, None)
+
+        market["book_ts"] = time.time()
 
 
 # ---------------------------------------------------------------------------
@@ -409,3 +457,24 @@ def _parse_market(raw: Dict) -> Dict:
         "status":       raw.get("status", ""),
         "floor_strike": raw.get("floor_strike"),   # BTC reference price at window open
     }
+
+
+def book_fillable(book: Optional[dict], side: str, qty: int,
+                  max_price_cents: int) -> tuple:
+    """In-memory feasibility check against a live local order book.
+
+    book = {"yes": {price¢: size}, "no": {price¢: size}} of resting BIDS
+    (as maintained by KalshiFeed._on_orderbook). To BUY `side` we match the
+    opposite side's bids: buying NO consumes YES bids (NO ask = 100 − yes bid),
+    buying YES consumes NO bids. An offer is within reach iff its bid price ≥
+    100 − max_price_cents. Returns (ok, available_qty, best_ask_cents); a missing
+    or empty book yields (False, 0, None) so callers fail closed."""
+    if not book:
+        return (False, 0, None)
+    opp = book.get("yes" if side.lower() == "no" else "no") or {}
+    if not opp:
+        return (False, 0, None)
+    best_ask = 100 - max(opp)
+    threshold = 100 - int(round(max_price_cents))
+    avail = sum(sz for p, sz in opp.items() if p >= threshold)
+    return (avail >= int(qty), avail, best_ask)

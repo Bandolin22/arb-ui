@@ -169,6 +169,36 @@ class KalshiOrderClient:
         except (requests.RequestException, ValueError, TypeError):
             return None
 
+    def kalshi_fillable(self, ticker: str, side: str, qty: int,
+                        max_price_cents: int) -> tuple:
+        """Can we BUY `qty` of `side` right now at avg price ≤ max_price_cents?
+
+        Reads the LIVE book and sums the depth available at/under the limit, so
+        the caller can gate BEFORE committing the paired leg. Returns
+        (ok, available_qty, best_ask_cents). Fails CLOSED — on an empty book or
+        any fetch error it returns (False, 0, None) so the caller skips rather
+        than risk a naked leg.
+
+        Buying NO matches resting YES bids (NO ask = 100 − yes bid); buying YES
+        matches resting NO bids. An offer is within reach iff its bid price ≥
+        100 − max_price_cents."""
+        side = side.lower()
+        try:
+            r = self._session.get(f"{KALSHI_BASE}/markets/{ticker}/orderbook", timeout=6)
+            if not r.ok:
+                return (False, 0, None)
+            ob = r.json().get("orderbook") or {}
+        except (requests.RequestException, ValueError, TypeError):
+            return (False, 0, None)
+        opp = ob.get("yes" if side == "no" else "no") or []
+        bids = [(int(p), int(sz)) for p, sz in opp if p is not None]
+        if not bids:
+            return (False, 0, None)
+        best_ask = 100 - max(p for p, _ in bids)
+        threshold = 100 - int(round(max_price_cents))     # min bid price within our cap
+        avail = sum(sz for p, sz in bids if p >= threshold)
+        return (avail >= int(qty), avail, best_ask)
+
     def place_market_buy(
         self,
         ticker: str,
