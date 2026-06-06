@@ -392,40 +392,59 @@ class ArbExecutor:
         if not self.dry_run:
             self._refresh_balances()
 
-        # Cheaper missing quarter first — best protection per $ and most fillable.
-        plan = []
-        if poly_need   > 0: plan.append(("poly",   poly_leg,   poly_need))
-        if kalshi_need > 0: plan.append(("kalshi", kalshi_leg, kalshi_need))
-        plan.sort(key=lambda x: x[1].ask)
-
+        # POLY FIRST — ALWAYS. Kalshi is bought only AFTER Poly and never beyond
+        # the Poly we've actually secured, so a failed/unfillable Poly completing
+        # leg can NEVER leave a naked Kalshi position. (Mirrors execute().)
         placed = []
-        for platform, leg, qty in plan:
+
+        def _place_hedge_leg(platform, leg, qty):
+            qty = int(qty)
+            if qty <= 0:
+                return
             # Defensive hedge: don't overpay to complete an already-decided side.
             # Opportunistic complete (defensive=False): buy even a pricey leg —
             # the pair is profitable, so completing fully locks the edge.
             if defensive and leg.ask > self.box_hedge_max_leg:
                 self._reject("box_leg_costly",
                              f"{platform} {leg.side} @ {leg.ask:.2f} > {self.box_hedge_max_leg:.2f}")
-                continue
-            # Don't complete a set whose missing quarter is so cheap that buying
-            # `qty` of it falls under Polymarket's $1 minimum — the min would
-            # inflate the order into far MORE than qty contracts (e.g. 3 wanted,
-            # but $1 / $0.01 = 100 bought). And a leg that cheap means the leg we
-            # already hold on that platform is ~certain to win, so the set needs
-            # no completing. (Kalshi has no $1 notional min, so it's exempt.)
+                return
+            # A missing quarter so cheap that buying qty falls under Poly's $1 min
+            # would overbuy (the floor inflates the size); and that leg being ~free
+            # means the side we already hold is ~certain to win → no completion.
             if platform == "poly" and qty * leg.ask < POLY_MIN_USDC:
                 self._reject("box_leg_tiny",
                              f"poly {leg.side} {qty}×{leg.ask:.2f}=${qty*leg.ask:.2f} "
                              f"< ${POLY_MIN_USDC:.0f} min — would overbuy; side already ~won")
-                continue
+                return
             if not self.dry_run and not self._hedge_leg_affordable(platform, leg, qty):
-                continue
+                return
             res, filled = self._place_leg(leg, qty)
             f = min(qty, int(math.floor(filled)))   # never lock more than asked
             if f > 0:
                 locked[platform] += f
                 self._bal_ts = 0.0
                 placed.append((platform, leg, f, res))
+
+        # WS-BOOK GATE on the completion too: don't buy the Poly completing leg
+        # unless the Kalshi completing leg is fillable NOW — otherwise Poly fills
+        # and Kalshi can't, leaving a naked Poly completion. Skip → hold instead.
+        if kalshi_need > 0:
+            gate_qty = min(poly_need, kalshi_need) if poly_need > 0 else kalshi_need
+            ok, avail, best, src, kcap = self._kalshi_fillable_now(kalshi, kalshi_leg, gate_qty)
+            if not ok:
+                self._reject("kalshi_thin",
+                             f"complete {kalshi_leg.side} need {gate_qty}≤{kcap}¢ — "
+                             f"book[{src}] {avail} (best {best}¢) — holding, not completing")
+                return
+
+        # 1) Poly completing leg FIRST.
+        if poly_need > 0:
+            _place_hedge_leg("poly", poly_leg, poly_need)
+        # 2) Kalshi only up to the Poly now secured — never get ahead of Poly, so
+        #    an unfilled Poly leg means ZERO Kalshi bought (no naked hedge).
+        if kalshi_need > 0:
+            kqty = min(kalshi_need, locked["poly"] - locked["kalshi"])
+            _place_hedge_leg("kalshi", kalshi_leg, kqty)
 
         if not placed:
             return
@@ -449,6 +468,26 @@ class ArbExecutor:
                         poly_status="PLACED", kalshi_status="PLACED")
 
         self._record_hedge(coin, need, locked, placed, secs_left)
+
+    def _kalshi_fillable_now(self, kalshi: Dict, kalshi_leg: Leg, qty: int) -> tuple:
+        """Can `qty` of the Kalshi leg fill RIGHT NOW at ≤ ask + slip?
+
+        Prefers the in-memory WS order book (zero latency); falls back to a
+        one-off REST fetch only on cold start / reconnect, and allows the trade
+        only if neither is available (test mocks). Returns
+        (ok, available_qty, best_ask_cents, source, cap_cents)."""
+        kslip = self.kalshi_max_slip if self.kalshi_market else self.slippage
+        kcap = max(1, min(99, int(round((kalshi_leg.ask + kslip) * 100))))
+        book = kalshi.get("book")
+        book_ts = kalshi.get("book_ts", 0)
+        if book and (time.time() - book_ts) <= 30:
+            ok, avail, best = book_fillable(book, kalshi_leg.side, qty, kcap)
+            return ok, avail, best, "ws", kcap
+        if hasattr(self._kalshi, "kalshi_fillable"):
+            ok, avail, best = self._kalshi.kalshi_fillable(
+                kalshi_leg.ticker, kalshi_leg.side, qty, kcap)
+            return ok, avail, best, "rest", kcap
+        return True, qty, None, "none", kcap
 
     def _hedge_leg_affordable(self, platform: str, leg: Leg, qty: int) -> bool:
         """True if the wallet can fund this single hedge leg (pauses + rejects if not)."""
@@ -615,23 +654,9 @@ class ArbExecutor:
         # KALSHI FEASIBILITY GATE — confirm the hedge can actually fill BEFORE we
         # commit Poly. Kalshi's 15m book often empties in the last ~2 min (and can
         # move past our price), so placing Poly first without this check is what
-        # leaves a naked leg. Reads the live book; proceeds only if there's enough
-        # depth at an acceptable price. Fails CLOSED (no book → no Poly order).
-        kslip = self.kalshi_max_slip if self.kalshi_market else self.slippage
-        kcap = max(1, min(99, int(round((kalshi_leg.ask + kslip) * 100))))
-        book = kalshi.get("book")
-        book_ts = kalshi.get("book_ts", 0)
-        if book and (time.time() - book_ts) <= 30:
-            # In-memory WS book — zero latency, used every time the feed is live.
-            ok, avail, best = book_fillable(book, kalshi_leg.side, qty, kcap)
-            src = "ws"
-        elif hasattr(self._kalshi, "kalshi_fillable"):
-            # Cold start / reconnect: book not arrived yet → one-off REST check.
-            ok, avail, best = self._kalshi.kalshi_fillable(
-                kalshi_leg.ticker, kalshi_leg.side, qty, kcap)
-            src = "rest"
-        else:
-            ok, avail, best, src = True, qty, None, "none"   # can't verify (test mock)
+        # leaves a naked leg. Reads the live WS book (zero latency); proceeds only
+        # if there's depth at an acceptable price. Fails CLOSED (no book → no order).
+        ok, avail, best, src, kcap = self._kalshi_fillable_now(kalshi, kalshi_leg, qty)
         if not ok:
             self._reject("kalshi_thin",
                          f"{kalshi_leg.side} need {qty}≤{kcap}¢ — book[{src}] has "
