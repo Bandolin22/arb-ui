@@ -36,6 +36,10 @@ from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
 ORDERS_PATH = "/trade-api/v2/portfolio/orders"
 
+# Cents added above the live best ask so the limit is sure to cross (covers a
+# one-tick move between reading the book and the order landing).
+KALSHI_CROSS_BUFFER_C = 2
+
 
 class KalshiOrderClient:
     def __init__(self, dry_run: bool = True) -> None:
@@ -145,30 +149,77 @@ class KalshiOrderClient:
             return {"status": "FAILED", "filled": 0, "error": str(e)}
 
     # ------------------------------------------------------------------
+    def _best_ask_cents(self, ticker: str, side: str) -> Optional[int]:
+        """Live executable ask (cents) to BUY `side`, read from the order book.
+
+        Kalshi's book lists resting BIDS as [price¢, size] under "yes" and "no".
+        Buying NO matches the best YES bid (NO ask = 100 − best yes bid); buying
+        YES matches the best NO bid. Returns None if that side is empty/thin so
+        the caller can skip instead of pricing off a stale quote."""
+        try:
+            r = self._session.get(f"{KALSHI_BASE}/markets/{ticker}/orderbook", timeout=6)
+            if not r.ok:
+                return None
+            ob = r.json().get("orderbook") or {}
+            opp = ob.get("yes" if side == "no" else "no") or []
+            bids = [int(p) for p, _ in opp if p is not None]
+            if not bids:
+                return None
+            return 100 - max(bids)
+        except (requests.RequestException, ValueError, TypeError):
+            return None
+
     def place_market_buy(
         self,
         ticker: str,
         side: str,              # "yes" or "no"
         count: int,             # number of contracts
-        max_price_cents: int,   # worst price/contract willing to pay (the ceiling)
+        max_price_cents: int,   # hard ceiling — never pay more than this/contract
         label: str = "",
     ) -> Dict:
-        """One-tap market-style BUY (Kalshi has no price-less market order).
+        """One-tap market-style BUY, priced off the LIVE order book.
 
-        Every Kalshi order MUST carry a price, so this sends a LIMIT priced at
-        the worst acceptable price (`max_price_cents`). Priced aggressively it
-        crosses the book and fills IMMEDIATELY at the BEST available price ≤ that
-        ceiling (price improvement — a 99¢ ceiling still fills at the real 15¢
-        ask). That is the equivalent of Polymarket's one-tap FAK.
+        Kalshi has no price-less market order, and pricing off a (possibly stale)
+        WS quote is what left orders resting. So at order time this reads the
+        CURRENT book, finds the real executable ask, and places a limit just
+        above it (+KALSHI_CROSS_BUFFER_C) so it crosses and fills NOW at the real
+        price (price improvement). `max_price_cents` is a HARD ceiling:
 
-        The ceiling caps the per-contract spend; any unfilled remainder is
-        CANCELED right away (never left resting) so it can't fill later and leave
-        the paired leg naked. Returns the ACTUAL fill so the caller hedges to
-        reality, not the requested size.
+          • book empty/thin            → skip (UNFILLED, "no liquidity")
+          • real ask  >  ceiling       → skip (UNFILLED) — the price moved past
+                                          what you'll pay; chasing it would just
+                                          lock a loss. Raise the ceiling
+                                          (ARB_KALSHI_MAX_SLIP) to allow it.
+          • real ask  ≤  ceiling       → fill at the real ask now.
+
+        Any unfilled remainder is canceled immediately (never left resting), and
+        the ACTUAL fill is returned so the caller hedges to reality.
         """
         side = side.lower()
         assert side in ("yes", "no"), "side must be 'yes' or 'no'"
-        max_price_cents = max(1, min(99, int(round(max_price_cents))))
+        cap = max(1, min(99, int(round(max_price_cents))))   # hard ceiling
+        tag = f"[kalshi {label}]".strip()
+
+        if self.dry_run:
+            print(f"{tag} [DRY-RUN] MARKET(buy) {count} {side.upper()} @ ≤{cap}¢  ({ticker})")
+            return {"status": "DRY-RUN", "filled": int(count),
+                    "order": {"ticker": ticker, "side": side, "count": int(count),
+                              "type": "limit",
+                              ("yes_price" if side == "yes" else "no_price"): cap}}
+
+        if not self.ready:
+            return {"status": "FAILED", "filled": 0, "error": "auth not ready"}
+
+        # Reprice off the live book — never trust the stale WS quote.
+        real_ask = self._best_ask_cents(ticker, side)
+        if real_ask is None:
+            print(f"{tag} no live {side.upper()} liquidity — not placing (UNFILLED)")
+            return {"status": "UNFILLED", "filled": 0, "error": "empty book"}
+        if real_ask > cap:
+            print(f"{tag} live {side.upper()} ask {real_ask}¢ > cap {cap}¢ — price moved "
+                  f"past limit, not chasing (raise ARB_KALSHI_MAX_SLIP) (UNFILLED)")
+            return {"status": "UNFILLED", "filled": 0, "error": f"ask {real_ask}>cap {cap}"}
+        price = min(cap, real_ask + KALSHI_CROSS_BUFFER_C)
 
         body = {
             "ticker": ticker,
@@ -177,17 +228,8 @@ class KalshiOrderClient:
             "side": side,
             "count": int(count),
             "type": "limit",
-            ("yes_price" if side == "yes" else "no_price"): max_price_cents,
+            ("yes_price" if side == "yes" else "no_price"): price,
         }
-
-        tag = f"[kalshi {label}]".strip()
-        if self.dry_run:
-            print(f"{tag} [DRY-RUN] MARKET(buy) {count} {side.upper()} @ ≤{max_price_cents}¢  ({ticker})")
-            return {"status": "DRY-RUN", "filled": int(count), "order": body}
-
-        if not self.ready:
-            return {"status": "FAILED", "filled": 0, "error": "auth not ready"}
-
         try:
             r = self._session.post(f"{KALSHI_BASE}/portfolio/orders", json=body, timeout=8)
             if r.status_code in (200, 201):
@@ -196,13 +238,13 @@ class KalshiOrderClient:
                 oid = order.get("order_id") or data.get("order_id")
                 filled = _filled_from_order(order, count)
                 if filled >= count:
-                    print(f"{tag} FILLED {filled}/{count} {side.upper()} @ ≤{max_price_cents}¢ → {oid}")
+                    print(f"{tag} FILLED {filled}/{count} {side.upper()} @ ~{real_ask}¢ (≤{price}¢) → {oid}")
                     return {"status": "PLACED", "filled": filled, "order_id": oid, "response": data}
-                # Aggressive price still left a remainder (thin book / last seconds).
-                # Cancel it so it can't fill later and strand the paired leg.
+                # Book thinned between read and place — cancel any remainder so it
+                # can't fill later and strand the paired leg.
                 if oid:
                     self.cancel_order(oid)
-                print(f"{tag} ONLY {filled}/{count} FILLED @ ≤{max_price_cents}¢ — remainder canceled → {oid}")
+                print(f"{tag} ONLY {filled}/{count} FILLED @ ≤{price}¢ — remainder canceled → {oid}")
                 return {"status": "PARTIAL" if filled > 0 else "UNFILLED",
                         "filled": filled, "order_id": oid, "response": data}
             print(f"{tag} REJECTED {r.status_code}: {r.text[:160]}")
