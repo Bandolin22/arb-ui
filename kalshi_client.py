@@ -230,33 +230,38 @@ class KalshiFeed:
             return
 
         if snapshot:
+            # snapshot carries yes_dollars_fp / no_dollars_fp: [["0.2700","15.0"],…]
             book = {"yes": {}, "no": {}}
             for sd in ("yes", "no"):
-                for lvl in data.get(sd) or []:
+                arr = (data.get(f"{sd}_dollars_fp") or data.get(f"{sd}_dollars")
+                       or data.get(sd) or [])
+                for lvl in arr:
                     try:
-                        p, sz = int(lvl[0]), int(lvl[1])
+                        pc = _level_cents(lvl[0]); sz = float(lvl[1])
                     except (TypeError, ValueError, IndexError):
                         continue
                     if sz > 0:
-                        book[sd][p] = sz
+                        book[sd][pc] = sz
             market["book"] = book
         else:
+            # delta carries price_dollars + delta_fp (signed) + side
             book = market.get("book")
             if book is None:
                 book = market["book"] = {"yes": {}, "no": {}}
             sd = data.get("side")
             if sd not in ("yes", "no"):
                 return
+            praw = data.get("price_dollars", data.get("price"))
+            draw = data.get("delta_fp", data.get("delta"))
             try:
-                p = int(data.get("price"))
-                d = int(data.get("delta"))
+                pc = _level_cents(praw); d = float(draw)
             except (TypeError, ValueError):
                 return
-            lvl = book[sd].get(p, 0) + d
+            lvl = book[sd].get(pc, 0.0) + d
             if lvl > 0:
-                book[sd][p] = lvl
+                book[sd][pc] = lvl
             else:
-                book[sd].pop(p, None)
+                book[sd].pop(pc, None)
 
         market["book_ts"] = time.time()
 
@@ -459,6 +464,14 @@ def _parse_market(raw: Dict) -> Dict:
     }
 
 
+def _level_cents(price_raw) -> float:
+    """Normalize a Kalshi book price to cents. The live API quotes prices as
+    dollar strings ('0.2700' = 27¢) on the *_dollars / *_dollars_fp fields;
+    a legacy integer-cent value (>1) is passed through unchanged."""
+    p = float(price_raw)
+    return round(p * 100 if p <= 1.0 else p, 2)
+
+
 def book_fillable(book: Optional[dict], side: str, qty: int,
                   max_price_cents: int) -> tuple:
     """In-memory feasibility check against a live local order book.
@@ -474,7 +487,7 @@ def book_fillable(book: Optional[dict], side: str, qty: int,
     opp = book.get("yes" if side.lower() == "no" else "no") or {}
     if not opp:
         return (False, 0, None)
-    best_ask = 100 - max(opp)
+    best_ask = round(100 - max(opp), 1)
     threshold = 100 - int(round(max_price_cents))
     avail = sum(sz for p, sz in opp.items() if p >= threshold)
-    return (avail >= int(qty), avail, best_ask)
+    return (avail >= int(qty), int(round(avail)), best_ask)

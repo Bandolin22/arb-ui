@@ -31,7 +31,7 @@ from typing import Dict, Optional
 import requests
 
 # Reuse the proven PSS auth + PEM loading from the market-data client.
-from kalshi_client import KALSHI_BASE, _KalshiRSAAuth
+from kalshi_client import KALSHI_BASE, _KalshiRSAAuth, book_fillable, _level_cents
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
 ORDERS_PATH = "/trade-api/v2/portfolio/orders"
@@ -149,55 +149,43 @@ class KalshiOrderClient:
             return {"status": "FAILED", "filled": 0, "error": str(e)}
 
     # ------------------------------------------------------------------
-    def _best_ask_cents(self, ticker: str, side: str) -> Optional[int]:
-        """Live executable ask (cents) to BUY `side`, read from the order book.
+    def _fetch_book(self, ticker: str) -> dict:
+        """REST-fetch the live order book → {"yes":{price¢:size}, "no":{…}}.
 
-        Kalshi's book lists resting BIDS as [price¢, size] under "yes" and "no".
-        Buying NO matches the best YES bid (NO ask = 100 − best yes bid); buying
-        YES matches the best NO bid. Returns None if that side is empty/thin so
-        the caller can skip instead of pricing off a stale quote."""
+        The live API returns it under `orderbook_fp` with `yes_dollars` /
+        `no_dollars` arrays of ["price$","size"] (e.g. ["0.2700","15.0"]).
+        Returns {} on error (callers fail closed)."""
         try:
             r = self._session.get(f"{KALSHI_BASE}/markets/{ticker}/orderbook", timeout=6)
             if not r.ok:
-                return None
-            ob = r.json().get("orderbook") or {}
-            opp = ob.get("yes" if side == "no" else "no") or []
-            bids = [int(p) for p, _ in opp if p is not None]
-            if not bids:
-                return None
-            return 100 - max(bids)
+                return {}
+            body = r.json()
         except (requests.RequestException, ValueError, TypeError):
+            return {}
+        ob = body.get("orderbook_fp") or body.get("orderbook") or {}
+        book = {"yes": {}, "no": {}}
+        for sd in ("yes", "no"):
+            for lvl in (ob.get(f"{sd}_dollars") or ob.get(sd) or []):
+                try:
+                    book[sd][_level_cents(lvl[0])] = float(lvl[1])
+                except (TypeError, ValueError, IndexError):
+                    continue
+        return book
+
+    def _best_ask_cents(self, ticker: str, side: str) -> Optional[int]:
+        """Live executable ask (cents) to BUY `side`. None if that side is empty."""
+        book = self._fetch_book(ticker)
+        opp = book.get("yes" if side.lower() == "no" else "no") or {}
+        if not opp:
             return None
+        return int(round(100 - max(opp)))
 
     def kalshi_fillable(self, ticker: str, side: str, qty: int,
                         max_price_cents: int) -> tuple:
-        """Can we BUY `qty` of `side` right now at avg price ≤ max_price_cents?
-
-        Reads the LIVE book and sums the depth available at/under the limit, so
-        the caller can gate BEFORE committing the paired leg. Returns
-        (ok, available_qty, best_ask_cents). Fails CLOSED — on an empty book or
-        any fetch error it returns (False, 0, None) so the caller skips rather
-        than risk a naked leg.
-
-        Buying NO matches resting YES bids (NO ask = 100 − yes bid); buying YES
-        matches resting NO bids. An offer is within reach iff its bid price ≥
-        100 − max_price_cents."""
-        side = side.lower()
-        try:
-            r = self._session.get(f"{KALSHI_BASE}/markets/{ticker}/orderbook", timeout=6)
-            if not r.ok:
-                return (False, 0, None)
-            ob = r.json().get("orderbook") or {}
-        except (requests.RequestException, ValueError, TypeError):
-            return (False, 0, None)
-        opp = ob.get("yes" if side == "no" else "no") or []
-        bids = [(int(p), int(sz)) for p, sz in opp if p is not None]
-        if not bids:
-            return (False, 0, None)
-        best_ask = 100 - max(p for p, _ in bids)
-        threshold = 100 - int(round(max_price_cents))     # min bid price within our cap
-        avail = sum(sz for p, sz in bids if p >= threshold)
-        return (avail >= int(qty), avail, best_ask)
+        """Can we BUY `qty` of `side` now at avg ≤ max_price_cents? (REST fallback
+        for the gate; the live path uses the WS book.) Returns
+        (ok, available_qty, best_ask_cents); fails CLOSED on an empty book/error."""
+        return book_fillable(self._fetch_book(ticker), side, qty, max_price_cents)
 
     def place_market_buy(
         self,
