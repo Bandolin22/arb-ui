@@ -106,6 +106,12 @@ class ArbExecutor:
         self._hedge_locked: dict = {}   # window key → {"poly":n,"kalshi":n,"credited":n}
         self._box_opens: dict = {}      # window key → count of OPEN entries (cap churn)
         self.slippage    = float(os.getenv("ARB_SLIPPAGE", "0.04"))       # price = ask + this
+        # Kalshi leg as a one-tap market-style order: a marketable limit priced
+        # at ask + kalshi_max_slip that fills now and cancels any remainder
+        # (never rests → no naked leg). 0 = old marketable limit (can rest).
+        self.kalshi_market   = os.getenv("ARB_KALSHI_MARKET", "1").strip().lower() \
+                                 not in ("0", "false", "no", "off")
+        self.kalshi_max_slip = float(os.getenv("ARB_KALSHI_MAX_SLIP", "0.10"))
         self.poly_fee    = float(os.getenv("ARB_POLY_FEE", "0.0"))        # ~0 on Polymarket
         self.kalshi_fee  = float(os.getenv("ARB_KALSHI_FEE", str(TAKER_RATE)))
         self.max_orders  = int(os.getenv("ARB_MAX_ORDERS", "1"))          # per window
@@ -452,7 +458,10 @@ class ArbExecutor:
                 self._reject("no_balance", self.pause_reason)
                 return False
         else:
-            pc = max(1, min(99, int(round((leg.ask + self.slippage) * 100))))
+            # Reserve the worst-case spend: a market hedge can pay up to
+            # ask + kalshi_max_slip; a limit pays at most ask + slippage.
+            slip = self.kalshi_max_slip if self.kalshi_market else self.slippage
+            pc = max(1, min(99, int(round((leg.ask + slip) * 100))))
             need_c = qty * pc + estimate_fee_cents(pc, qty)
             if self._bal_kalshi_cents is None or self._bal_kalshi_cents < need_c:
                 self.paused, self.pause_reason = True, f"kalshi hedge needs ${need_c/100:.2f}"
@@ -748,11 +757,27 @@ class ArbExecutor:
                 filled = 0.0
             return res, filled
         else:
-            res = self._kalshi.place_limit_buy(
-                ticker=leg.ticker, side=leg.side, count=qty,
-                price_cents=int(round(max_price * 100)), label=f"{leg.role}",
-            )
-            filled = qty if res.get("status") in ("PLACED", "DRY-RUN") else 0
+            if self.kalshi_market:
+                # One-tap market-style fill: a marketable limit priced at
+                # ask + max_slip. Crosses the book and fills NOW at the best
+                # price ≤ that ceiling; any remainder is canceled (never left
+                # resting → no naked leg). A move past the ceiling under-fills
+                # (caught by naked handling) instead of chasing a runaway price.
+                cap = min(0.99, leg.ask + self.kalshi_max_slip)
+                res = self._kalshi.place_market_buy(
+                    ticker=leg.ticker, side=leg.side, count=qty,
+                    max_price_cents=int(round(cap * 100)), label=f"{leg.role}",
+                )
+            else:
+                res = self._kalshi.place_limit_buy(
+                    ticker=leg.ticker, side=leg.side, count=qty,
+                    price_cents=int(round(max_price * 100)), label=f"{leg.role}",
+                )
+            # ACTUAL fill — a resting/partial order returns 0/partial, not qty.
+            if res.get("status") == "DRY-RUN":
+                filled = qty
+            else:
+                filled = int(res.get("filled", 0))
             return res, filled
 
     # ------------------------------------------------------------------
