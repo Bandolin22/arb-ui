@@ -104,6 +104,7 @@ class ArbExecutor:
         self.box_hedge_margin = float(os.getenv("ARB_BOX_HEDGE_MARGIN", "0.15"))
         self._box_force_ts: dict = {}   # window key → last hedge attempt
         self._hedge_locked: dict = {}   # window key → {"poly":n,"kalshi":n,"credited":n}
+        self._box_opens: dict = {}      # window key → count of OPEN entries (cap churn)
         self.slippage    = float(os.getenv("ARB_SLIPPAGE", "0.04"))       # price = ask + this
         self.poly_fee    = float(os.getenv("ARB_POLY_FEE", "0.0"))        # ~0 on Polymarket
         self.kalshi_fee  = float(os.getenv("ARB_KALSHI_FEE", str(TAKER_RATE)))
@@ -145,7 +146,7 @@ class ArbExecutor:
         self._near_miss = {"avoid_band", "illiquid_poly", "illiquid_kalshi",
                            "stale", "near_expiry", "just_opened", "max_orders",
                            "box_full", "no_balance", "box_leg_costly", "box_agree",
-                           "box_leg_tiny"}
+                           "box_leg_tiny", "poly_min", "box_closing"}
 
     def _reject(self, reason: str, detail: str = "") -> None:
         self.last_reject = f"{reason}" + (f" ({detail})" if detail else "")
@@ -228,15 +229,26 @@ class ArbExecutor:
             return self._reject(self._timing_reason)
 
         if self.box_mode:
-            # Box mode: exposure is capped by ARB_BOX_MAX_OPEN (not max_orders,
-            # which would block the 2nd-direction entry that completes a box).
-            # If this direction only EXTENDS one-sided exposure and we're at the
-            # cap, wait for the gap to reverse instead of piling on risk.
-            box = self._box.get(self._key(poly, kalshi), {"PY_KN": 0, "PN_KY": 0})
+            key = self._key(poly, kalshi)
+            box = self._box.get(key, {"PY_KN": 0, "PN_KY": 0})
             opp_dir = "PN_KY" if direction == "PY_KN" else "PY_KN"
             net_exposed = box[direction] - box[opp_dir]
-            if net_exposed >= self.box_max_open:
-                return self._reject("box_full", f"{direction} exposed {net_exposed}")
+            # net_exposed < 0 → this entry COMPLETES the box (reduces risk) and is
+            # ALWAYS allowed. net_exposed >= 0 → it OPENS / extends one-sided
+            # exposure, which is what we throttle to stop last-minutes churn.
+            if net_exposed >= 0:
+                if net_exposed >= self.box_max_open:
+                    return self._reject("box_full", f"{direction} exposed {net_exposed}")
+                # Once inside the completion/hedge window, only FINISH existing
+                # boxes — don't open new one-sided exposure (it just churns
+                # orders and drains balance near the close).
+                secs = self._secs_to_close(poly, kalshi)
+                if secs is not None and secs <= self.box_force_secs:
+                    return self._reject("box_closing", f"{secs:.0f}s left — finishing only")
+                # Cap the NUMBER of opens per window — bounds total orders and
+                # the balance committed, even when the gap keeps flipping.
+                if self._box_opens.get(key, 0) >= self.max_orders:
+                    return self._reject("max_orders", f"{self.max_orders} box opens this window")
         elif self._entries(poly, kalshi) >= self.max_orders:
             # Per-window cap reached. Resets next window (key changes on rollover).
             return self._reject("max_orders", f"{self.max_orders}/market this window")
@@ -315,25 +327,42 @@ class ArbExecutor:
                                      f"(py {py:.2f}/ky {ky:.2f}) — keep profit")
                         continue
 
-            # Throttle retries so a partial fill doesn't spam orders every tick.
-            now = time.time()
-            if now - self._box_force_ts.get(key, 0) < 3.0:
-                continue
-            self._box_force_ts[key] = now
-
-            self._hedge_box(key, coin, poly, kalshi, exposed, secs_left)
+            # _hedge_box throttles internally (shared with the opportunistic
+            # complete) so a partial fill can't spam orders.
+            self._hedge_box(key, coin, poly, kalshi, exposed, secs_left, defensive=True)
 
     def _hedge_box(self, key, coin: str, poly: Dict, kalshi: Dict,
-                   exposed: int, secs_left: float) -> None:
-        """Lock the disagreement loss on a one-sided box by buying the missing
-        opposite quarters. Buys the CHEAPER missing quarter first; takes whatever
-        fills. If both platforms fill → full risk-free box; if only one fills →
-        that platform's $1 set is locked (half box), capping the loss at the $1
-        floor. Each leg only reduces risk, so they're placed independently."""
+                   exposed: int, secs_left: float, defensive: bool = True) -> None:
+        """Complete a one-sided box by buying the missing opposite quarters.
+        Single path for BOTH completion types (shared `locked` tracking, so they
+        can't double-buy):
+
+          defensive=True  (near-expiry safety hedge): cap the disagreement loss.
+              Skips a leg that's run past box_hedge_max_leg (don't overpay an
+              already-decided side); a one-platform fill = half box ($1 floor).
+          defensive=False (opportunistic, the gap reversed and the opposite pair
+              is profitable): complete FULLY — buy even a pricey leg to lock the
+              risk-free pair.
+
+        Buys the cheaper missing quarter first; places legs independently (each
+        only reduces risk). A Poly leg too cheap to size at >=$1 is always
+        skipped (its $1 floor would overbuy — and that side is ~already won)."""
+        # Throttle so a partial fill / repeated tick can't spam orders.
+        now = time.time()
+        if now - self._box_force_ts.get(key, 0) < 3.0:
+            return
+        self._box_force_ts[key] = now
+
         need   = abs(exposed)
         locked = self._hedge_locked.setdefault(key, {"poly": 0, "kalshi": 0, "credited": 0})
-        poly_need   = need - locked["poly"]
-        kalshi_need = need - locked["kalshi"]
+        # Only UNCREDITED purchases count toward the CURRENT exposure — legs
+        # already credited to a finished box belong to a previous open/complete
+        # cycle. (Without this, a 2nd box in the same window never completes:
+        # locked.poly already == need from the first box, so poly_need = 0.)
+        uncredited_poly   = locked["poly"]   - locked["credited"]
+        uncredited_kalshi = locked["kalshi"] - locked["credited"]
+        poly_need   = need - uncredited_poly
+        kalshi_need = need - uncredited_kalshi
         if poly_need <= 0 and kalshi_need <= 0:
             return   # already fully hedged
 
@@ -364,7 +393,10 @@ class ArbExecutor:
 
         placed = []
         for platform, leg, qty in plan:
-            if leg.ask > self.box_hedge_max_leg:
+            # Defensive hedge: don't overpay to complete an already-decided side.
+            # Opportunistic complete (defensive=False): buy even a pricey leg —
+            # the pair is profitable, so completing fully locks the edge.
+            if defensive and leg.ask > self.box_hedge_max_leg:
                 self._reject("box_leg_costly",
                              f"{platform} {leg.side} @ {leg.ask:.2f} > {self.box_hedge_max_leg:.2f}")
                 continue
@@ -518,29 +550,40 @@ class ArbExecutor:
             opp_dir = "PN_KY" if opp.direction == "PY_KN" else "PY_KN"
             net_opp = box[opp_dir] - box[opp.direction]   # outstanding opposite exposure
             if net_opp > 0:
-                # Gap reversed → COMPLETE the box: match the outstanding opposite
-                # side exactly so the pair nets to a guaranteed $2 payout.
-                qty = net_opp
-                box_action = "complete"
-            else:
-                # Open new exposure, but never let a single open exceed the cap.
-                headroom = self.box_max_open - (-net_opp)   # cap − current one-sided exposure
-                qty = max(1, min(base_qty, headroom))
-                box_action = "open"
+                # Gap reversed → COMPLETE the box. Route through the unified hedge
+                # path so it shares `locked` state with the near-expiry hedge
+                # (no double-buy) and gets the same per-leg guards (no overbuy on
+                # a cheap Poly leg). defensive=False → complete fully for profit.
+                exposed = box["PY_KN"] - box["PN_KY"]
+                secs = self._secs_to_close(poly, kalshi) or 9999
+                self._hedge_box(key, coin, poly, kalshi, exposed, secs, defensive=False)
+                return {"poly": {"status": "box-complete (see HEDGE log)"},
+                        "kalshi": {"status": "box-complete"},
+                        "filled": 0, "trade_id": trade_id}
+            # Open new exposure, but never let a single open exceed the cap.
+            headroom = self.box_max_open - (-net_opp)   # cap − current one-sided exposure
+            qty = max(1, min(base_qty, headroom))
+            box_action = "open"
         else:
             qty = base_qty
 
-        # Polymarket's $1 MINIMUM distorts sizing on a cheap Poly leg: if `qty`
-        # of it costs under $1, the order's floor buys MORE Poly contracts than
-        # qty (e.g. 4 × $0.15 → bumped to $1 buys ~7), and Kalshi — sized to qty
-        # — under-hedges, leaving the excess Poly naked (the −$0.93 loss). For a
-        # NEW position, bump qty so the Poly leg clears $1 on its own, keeping
-        # both legs matched. (Skip a box 'complete', which must match the
-        # outstanding side exactly.)
-        if box_action != "complete":
-            poly_lim = min(0.99, poly_leg.ask + self.slippage)
-            if poly_lim > 0 and qty * poly_lim < POLY_MIN_USDC:
-                qty = max(qty, math.ceil(POLY_MIN_USDC / poly_lim))
+        # Polymarket's $1 MINIMUM vs. ARB_BOX_MAX_OPEN. A Poly leg under $1 can't
+        # be placed cleanly — its floor would overbuy the Poly side and leave the
+        # Kalshi hedge mismatched (the −$0.93 naked-Poly loss). A leg priced p
+        # therefore needs ≥ ceil($1/p) contracts (e.g. 7 at 15¢). If the size
+        # allowed here (capped by ARB_BOX_MAX_OPEN) is below that, we DON'T
+        # overbuy and we DON'T exceed the cap — we skip the open. Raise the cap
+        # (or ARB_BET_USDC) to trade cheaper legs.
+        poly_lim = min(0.99, poly_leg.ask + self.slippage)
+        if poly_lim > 0 and qty * poly_lim < POLY_MIN_USDC:
+            need = math.ceil(POLY_MIN_USDC / poly_lim)
+            self._reject("poly_min",
+                         f"poly {poly_leg.side} {qty}×{poly_leg.ask:.2f}="
+                         f"${qty*poly_lim:.2f}<${POLY_MIN_USDC:.0f}; need ≥{need} ct "
+                         f"(raise ARB_BOX_MAX_OPEN≥{need})")
+            return {"poly": {"status": f"SKIPPED (poly leg <${POLY_MIN_USDC:.0f} min — need ≥{need} ct)"},
+                    "kalshi": {"status": "SKIPPED (poly leg below minimum)"},
+                    "filled": 0, "trade_id": trade_id}
 
         # BALANCE GATE (live only): verify BOTH platforms can fund their leg
         # BEFORE placing anything. The naked-leg loss happened when Poly filled
@@ -579,9 +622,13 @@ class ArbExecutor:
         rec_qty = hedge_qty if poly_shares > 0 else qty   # actual matched size
 
         # Update the box tally only when the pair actually went on (both legs).
+        # Reaching here in box mode is always an OPEN (completes are routed to
+        # _hedge_box and returned earlier), so count it toward the per-window
+        # opens cap.
         box_note = ""
         if self.box_mode and pair_done:
             box[opp.direction] += hedge_qty
+            self._box_opens[key] = self._box_opens.get(key, 0) + 1
             boxed   = min(box["PY_KN"], box["PN_KY"])
             exposed = abs(box["PY_KN"] - box["PN_KY"])
             box_note = (f"box [{box_action}]: boxed={boxed} (risk-free)  "

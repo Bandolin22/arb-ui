@@ -16,7 +16,7 @@ import json
 import logging
 import threading
 import time
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Dict, List, Optional
 
 import requests
@@ -36,6 +36,52 @@ UPDOWN_TAG_ID = 102127
 _session = requests.Session()
 _session.headers.update({"User-Agent": "arb-monitor/1.0"})
 
+# ── Gamma resilience ────────────────────────────────────────────────────────
+# Gamma (the discovery API) occasionally goes down while CLOB stays up. Cache
+# the last good market per coin so we can keep it alive via CLOB, and use a
+# circuit breaker so an outage can't hang the loop on every call.
+_last_good: Dict[str, Dict] = {}     # coin → last successfully discovered market
+_gamma_fail_until: float = 0.0       # skip Gamma calls until this time (breaker)
+_gamma_down_logged: float = 0.0      # throttle the "Gamma unreachable" log
+GAMMA_DOWN: bool = False             # surfaced to the monitor for a banner
+
+
+def _gamma_circuit_open() -> bool:
+    return time.time() < _gamma_fail_until
+
+
+def _gamma_get(path: str, params: dict, timeout: float = 12.0, retries: int = 1):
+    """GET the Gamma API with a circuit breaker, so a Gamma outage can't hang
+    the discovery loop on every coin/tick. The timeout is generous (Gamma is
+    healthy at <1s but has been seen responding in ~8s) so a SLOW-but-up Gamma
+    isn't wrongly treated as down. A timeout is NOT retried (don't hammer a hung
+    server — the breaker handles it); only a fast connection error is retried.
+    Returns (json | None, error_str)."""
+    global _gamma_fail_until, GAMMA_DOWN
+    if _gamma_circuit_open():
+        return None, "gamma-circuit-open"
+    err = ""
+    for attempt in range(retries + 1):
+        try:
+            resp = _session.get(f"{GAMMA_BASE}{path}", params=params, timeout=timeout)
+            resp.raise_for_status()
+            GAMMA_DOWN = False
+            return resp.json(), ""
+        except requests.exceptions.Timeout:
+            err = "timeout"
+            break                       # hung server → don't retry; let the breaker act
+        except requests.exceptions.ConnectionError:
+            err = "connection error"    # fast/transient → worth a retry
+        except Exception as e:
+            err = f"{type(e).__name__}: {str(e)[:60]}"
+            break
+        if attempt < retries:
+            time.sleep(0.4 * (attempt + 1))
+    # Hard failure → open the breaker so the next ~20s of calls skip Gamma fast.
+    _gamma_fail_until = time.time() + 20.0
+    GAMMA_DOWN = True
+    return None, err
+
 
 # ---------------------------------------------------------------------------
 # Public API
@@ -48,6 +94,8 @@ def refresh_volumes(markets: List[Dict]) -> None:
     expose a reliable cumulative volume field — only per-trade sizes which
     require error-prone accumulation.
     """
+    if _gamma_circuit_open():
+        return   # Gamma is down — don't hang on volume refresh
     for market in markets:
         condition_id = market.get("id")
         if not condition_id:
@@ -69,15 +117,36 @@ def refresh_volumes(markets: List[Dict]) -> None:
 
 
 def fetch_15m_markets(coins) -> List[Dict]:
-    """Return the live 15m updown market for each coin (one per coin).
+    """Return the live 15m updown market for each requested coin (one per coin).
 
-    coins: iterable of slug prefixes, e.g. ["btc","eth","sol"].
+    Discovery queries Gamma per coin by its updown SERIES
+    (`?series_slug={coin}-up-or-down-15m&closed=false`), which returns ONLY that
+    coin's active 15m windows (current + the next few). We then pick the window
+    that ends soonest in the future = the one trading right now. This is robust to:
+      • a wrong/unsynced CLOCK — the series only holds real current/near windows,
+        so "soonest-ending" is the current one regardless of the clock's value
+        (unlike an exact clock-derived slug, which builds a non-existent slug);
+      • Gamma's `?slug=` filter HANGING on a non-existent slug (we don't use it);
+      • pre-created far-future windows burying the current one in a recency list.
     Each returned market dict carries a "coin" field for pairing with Kalshi.
     """
+    coins = [c.lower() for c in coins]
+    now = clock.now_utc()
     out: List[Dict] = []
     for coin in coins:
-        m = _fetch_coin(coin.lower())
+        data, err = _gamma_get("/events", {
+            "series_slug": f"{coin}-up-or-down-15m", "closed": "false", "limit": 12,
+        })
+        if data is None:
+            _log_gamma_down(err)
+            m = _clob_fallback(coin)      # keep the current market alive via CLOB
+            if m:
+                out.append(m)
+            continue
+        events = data if isinstance(data, list) else []
+        m = _pick_current(_extract_markets(events, coin), now)
         if m:
+            _last_good[coin] = m          # remember for the fallback
             _populate_token_ids(m)
             out.append(m)
     return out
@@ -88,17 +157,58 @@ def fetch_btc_15m_markets(limit: int = 10) -> List[Dict]:
     return fetch_15m_markets(["btc"])[:limit]
 
 
-def _fetch_coin(coin: str) -> Optional[Dict]:
-    """Fetch a single coin's live 15m updown market by exact slug."""
-    slug = f"{coin}-updown-15m-{_window_start_ts()}"
+def _pick_current(cands: List[Dict], now) -> Optional[Dict]:
+    """From a coin's active updown markets, pick the live window — the one whose
+    end is SOONEST in the future (the 15-minute window trading right now). Robust
+    to a wrong clock: it still returns a real, active market to pair on."""
+    best = None
+    for m in cands:
+        try:
+            end = datetime.fromisoformat((m.get("end_date") or "").replace("Z", "+00:00"))
+        except Exception:
+            continue
+        secs = (end - now).total_seconds()
+        if secs <= 0:
+            continue                       # already ended
+        if best is None or secs < best[0]:
+            best = (secs, m)
+    return best[1] if best else None
+
+
+def _log_gamma_down(err: str) -> None:
+    global _gamma_down_logged
+    now = time.time()
+    if now - _gamma_down_logged > 30:
+        _gamma_down_logged = now
+        log.warning("PolyMarket Gamma API unreachable (%s) — discovery degraded. "
+                    "Keeping cached markets alive via CLOB; a brand-new window "
+                    "can't be found until Gamma recovers.", err)
+
+
+def _clob_fallback(coin: str) -> Optional[Dict]:
+    """Gamma is down. Reuse the last-known market for this coin IF its window is
+    still open, confirming it on CLOB (which stays up when Gamma doesn't).
+
+    Polymarket has no slug->market lookup outside Gamma, so a brand-new window
+    cannot be discovered during a full Gamma outage — this keeps the CURRENT
+    market live (prices still stream over the CLOB WebSocket) rather than going
+    dark, and lets order placement keep working."""
+    m = _last_good.get(coin)
+    if not m or not m.get("id"):
+        return None
     try:
-        resp = _session.get(f"{GAMMA_BASE}/events", params={"slug": slug}, timeout=10)
-        resp.raise_for_status()
-        data = resp.json()
+        dt = datetime.fromisoformat((m.get("end_date") or "").replace("Z", "+00:00"))
     except Exception:
         return None
-    markets = _extract_markets(data if isinstance(data, list) else [], coin)
-    return markets[0] if markets else None
+    if (dt - clock.now_utc()).total_seconds() <= 5:
+        return None      # cached window (almost) expired; the next one needs Gamma
+    try:
+        resp = _session.get(f"{CLOB_BASE}/markets/{m['id']}", timeout=8)
+        if resp.status_code == 200 and resp.json().get("tokens"):
+            return m      # still tradeable on CLOB → reuse it
+    except Exception:
+        pass
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -252,19 +362,6 @@ class PolyMarketFeed:
 # ---------------------------------------------------------------------------
 # Discovery helpers
 # ---------------------------------------------------------------------------
-
-def _next_15m_boundary() -> datetime:
-    now    = clock.now_utc()   # drift-corrected
-    minute = ((now.minute // 15) + 1) * 15
-    base   = now.replace(second=0, microsecond=0)
-    if minute >= 60:
-        return (base + timedelta(hours=1)).replace(minute=0)
-    return base.replace(minute=minute)
-
-
-def _window_start_ts() -> int:
-    return int((_next_15m_boundary() - timedelta(minutes=15)).timestamp())
-
 
 def _extract_markets(events: List[Dict], coin: str) -> List[Dict]:
     prefix = f"{coin}-updown-15m-"

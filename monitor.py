@@ -284,6 +284,14 @@ def _build_display(
     table = _build_table(poly_markets, kalshi_markets, error)
     parts = [table]
 
+    # ── PolyMarket Gamma API outage banner ───────────────────────────────────
+    if getattr(poly, "GAMMA_DOWN", False):
+        banner = Text("⚠  PolyMarket Gamma API unreachable — discovery degraded "
+                      "(CLOB/orders still up). Current markets kept alive; new "
+                      "windows pause until it recovers.",
+                      style="bold white on dark_red")
+        parts.append(Panel(banner, border_style="red", padding=(0, 1)))
+
     # ── Trading status banner: PAUSED (no balance) ───────────────────────────
     if executor is not None and getattr(executor, "paused", False):
         bal = ""
