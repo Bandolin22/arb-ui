@@ -9,11 +9,13 @@ Order endpoint: POST /trade-api/v2/portfolio/orders
         count(contracts), type(limit/market),
         yes_price/no_price (cents, limit) | buy_max_cost (cents, market buy).
 
-Two buy paths:
-  • place_market_buy — `type:market` with buy_max_cost (= count × cap¢). Kalshi
-    treats a buy_max_cost order as Fill-or-Kill: it fills the FULL count at/below
-    the cap or is killed (0 fill) — never rests, never partials, never runs the
-    price past the cap. So it can't leave the other leg half-hedged.
+Two buy paths (Kalshi has NO price-less market order — every order needs a
+price, so both are limits; the difference is how aggressively they're priced
+and what happens to an unfilled remainder):
+  • place_market_buy — one-tap fill: a marketable LIMIT priced at the worst
+    acceptable price. Crosses the book and fills NOW at the best price ≤ the
+    ceiling; any remainder is canceled immediately, so it never rests and can't
+    strand the paired leg. This is the Kalshi equivalent of Poly's one-tap FAK.
   • place_limit_buy  — a marketable LIMIT priced at/above the ask. Fast and
     takes a known max price, but RESTS unfilled if the price ticks past it.
 
@@ -148,23 +150,25 @@ class KalshiOrderClient:
         ticker: str,
         side: str,              # "yes" or "no"
         count: int,             # number of contracts
-        max_price_cents: int,   # worst price/contract willing to pay (cost cap)
+        max_price_cents: int,   # worst price/contract willing to pay (the ceiling)
         label: str = "",
     ) -> Dict:
-        """Place a MARKET BUY that fills immediately against resting liquidity.
+        """One-tap market-style BUY (Kalshi has no price-less market order).
 
-        Unlike a limit order (which RESTS when the price ticks past it, leaving
-        the paired leg naked), this carries `buy_max_cost = count ×
-        max_price_cents`. Kalshi runs a buy_max_cost order as Fill-or-Kill:
-        it fills the FULL count at an average ≤ the cap, or is killed (0 fill).
-        So it never rests, never partials, and never pays past the cap — a fast
-        move that would breach the cap kills the order (caught by the caller's
-        naked-leg handling) rather than chasing a runaway price.
+        Every Kalshi order MUST carry a price, so this sends a LIMIT priced at
+        the worst acceptable price (`max_price_cents`). Priced aggressively it
+        crosses the book and fills IMMEDIATELY at the BEST available price ≤ that
+        ceiling (price improvement — a 99¢ ceiling still fills at the real 15¢
+        ask). That is the equivalent of Polymarket's one-tap FAK.
+
+        The ceiling caps the per-contract spend; any unfilled remainder is
+        CANCELED right away (never left resting) so it can't fill later and leave
+        the paired leg naked. Returns the ACTUAL fill so the caller hedges to
+        reality, not the requested size.
         """
         side = side.lower()
         assert side in ("yes", "no"), "side must be 'yes' or 'no'"
         max_price_cents = max(1, min(99, int(round(max_price_cents))))
-        buy_max_cost = int(count) * max_price_cents   # cents
 
         body = {
             "ticker": ticker,
@@ -172,14 +176,13 @@ class KalshiOrderClient:
             "action": "buy",
             "side": side,
             "count": int(count),
-            "type": "market",
-            "buy_max_cost": buy_max_cost,
+            "type": "limit",
+            ("yes_price" if side == "yes" else "no_price"): max_price_cents,
         }
 
         tag = f"[kalshi {label}]".strip()
         if self.dry_run:
-            print(f"{tag} [DRY-RUN] MARKET BUY {count} {side.upper()} "
-                  f"≤{max_price_cents}¢/ct (cap ${buy_max_cost/100:.2f})  ({ticker})")
+            print(f"{tag} [DRY-RUN] MARKET(buy) {count} {side.upper()} @ ≤{max_price_cents}¢  ({ticker})")
             return {"status": "DRY-RUN", "filled": int(count), "order": body}
 
         if not self.ready:
@@ -191,16 +194,15 @@ class KalshiOrderClient:
                 data = r.json()
                 order = data.get("order") or {}
                 oid = order.get("order_id") or data.get("order_id")
-                filled = _fill_count(order)
+                filled = _filled_from_order(order, count)
                 if filled >= count:
-                    print(f"{tag} FILLED {filled}/{count} {side.upper()} "
-                          f"(market, ≤{max_price_cents}¢/ct) → {oid}")
+                    print(f"{tag} FILLED {filled}/{count} {side.upper()} @ ≤{max_price_cents}¢ → {oid}")
                     return {"status": "PLACED", "filled": filled, "order_id": oid, "response": data}
-                # Fill-or-Kill: a short fill means the full count couldn't be had
-                # at ≤cap, so Kalshi killed it (filled 0). Nothing rests. Report
-                # the real fill so the caller treats the leg as un-hedged.
-                print(f"{tag} MARKET KILLED ({filled}/{count}) — couldn't fill at "
-                      f"≤{max_price_cents}¢/ct (thin book / price moved) → {oid}")
+                # Aggressive price still left a remainder (thin book / last seconds).
+                # Cancel it so it can't fill later and strand the paired leg.
+                if oid:
+                    self.cancel_order(oid)
+                print(f"{tag} ONLY {filled}/{count} FILLED @ ≤{max_price_cents}¢ — remainder canceled → {oid}")
                 return {"status": "PARTIAL" if filled > 0 else "UNFILLED",
                         "filled": filled, "order_id": oid, "response": data}
             print(f"{tag} REJECTED {r.status_code}: {r.text[:160]}")
@@ -239,6 +241,28 @@ def _fill_count(order: Dict) -> int:
         if v is not None:
             try:
                 return int(round(float(v)))
+            except (TypeError, ValueError):
+                pass
+    return 0
+
+
+def _filled_from_order(order: Dict, requested: int) -> int:
+    """Contracts filled by a marketable order, from the create response.
+
+    A fully-matched order comes back with status "executed" (and often no
+    fill_count field); a resting/partial one carries fill_count or a
+    remaining_count. Read whichever is present, conservatively."""
+    status = (order.get("status") or "").lower()
+    if status == "executed":
+        return int(requested)
+    fc = _fill_count(order)
+    if fc:
+        return min(int(requested), fc)
+    for k in ("remaining_count", "remaining_count_fp"):
+        v = order.get(k)
+        if v is not None:
+            try:
+                return max(0, int(requested) - int(round(float(v))))
             except (TypeError, ValueError):
                 pass
     return 0
