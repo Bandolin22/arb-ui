@@ -6,10 +6,16 @@ Reuses the same RSA-PSS auth (KALSHI_KEY_ID + KALSHI_PRIVATE_KEY).
 
 Order endpoint: POST /trade-api/v2/portfolio/orders
   Body: ticker, client_order_id, action(buy/sell), side(yes/no),
-        count(contracts), type(limit/market), yes_price/no_price (cents).
+        count(contracts), type(limit/market),
+        yes_price/no_price (cents, limit) | buy_max_cost (cents, market buy).
 
-A marketable LIMIT buy (priced at/above the current ask) fills immediately
-against resting liquidity — the fastest safe way to take a known price.
+Two buy paths:
+  • place_market_buy — `type:market` with buy_max_cost (= count × cap¢). Kalshi
+    treats a buy_max_cost order as Fill-or-Kill: it fills the FULL count at/below
+    the cap or is killed (0 fill) — never rests, never partials, never runs the
+    price past the cap. So it can't leave the other leg half-hedged.
+  • place_limit_buy  — a marketable LIMIT priced at/above the ask. Fast and
+    takes a known max price, but RESTS unfilled if the price ticks past it.
 
 Safety: dry_run=True by default. Real orders only when explicitly armed.
 """
@@ -107,23 +113,115 @@ class KalshiOrderClient:
         tag = f"[kalshi {label}]".strip()
         if self.dry_run:
             print(f"{tag} [DRY-RUN] BUY {count} {side.upper()} @ {price_cents}¢  ({ticker})")
-            return {"status": "DRY-RUN", "order": body}
+            return {"status": "DRY-RUN", "filled": int(count), "order": body}
 
         if not self.ready:
-            return {"status": "FAILED", "error": "auth not ready"}
+            return {"status": "FAILED", "filled": 0, "error": "auth not ready"}
 
         try:
             r = self._session.post(f"{KALSHI_BASE}/portfolio/orders", json=body, timeout=8)
             if r.status_code in (200, 201):
                 data = r.json()
-                oid = (data.get("order") or {}).get("order_id") or data.get("order_id")
-                print(f"{tag} PLACED BUY {count} {side.upper()} @ {price_cents}¢ → {oid}")
-                return {"status": "PLACED", "order_id": oid, "response": data}
+                order = data.get("order") or {}
+                oid = order.get("order_id") or data.get("order_id")
+                filled = _fill_count(order)
+                # A 200 only means ACCEPTED — a stale-priced limit is accepted but
+                # RESTS unfilled. Report the ACTUAL fill so the caller never treats
+                # a resting order as a completed hedge (that left a naked Poly leg).
+                if filled >= count:
+                    print(f"{tag} FILLED {filled}/{count} {side.upper()} @ ≤{price_cents}¢ → {oid}")
+                    return {"status": "PLACED", "filled": filled, "order_id": oid, "response": data}
+                st = (order.get("status") or "").lower()
+                print(f"{tag} ONLY {filled}/{count} FILLED — rest RESTING @ {price_cents}¢ "
+                      f"(status={st}) → {oid}")
+                return {"status": "PARTIAL" if filled > 0 else "RESTING",
+                        "filled": filled, "order_id": oid, "response": data}
             print(f"{tag} REJECTED {r.status_code}: {r.text[:160]}")
-            return {"status": "REJECTED", "code": r.status_code, "error": r.text[:200]}
+            return {"status": "REJECTED", "filled": 0, "code": r.status_code, "error": r.text[:200]}
         except requests.RequestException as e:
             print(f"{tag} ERROR: {e}")
-            return {"status": "FAILED", "error": str(e)}
+            return {"status": "FAILED", "filled": 0, "error": str(e)}
+
+    # ------------------------------------------------------------------
+    def place_market_buy(
+        self,
+        ticker: str,
+        side: str,              # "yes" or "no"
+        count: int,             # number of contracts
+        max_price_cents: int,   # worst price/contract willing to pay (cost cap)
+        label: str = "",
+    ) -> Dict:
+        """Place a MARKET BUY that fills immediately against resting liquidity.
+
+        Unlike a limit order (which RESTS when the price ticks past it, leaving
+        the paired leg naked), this carries `buy_max_cost = count ×
+        max_price_cents`. Kalshi runs a buy_max_cost order as Fill-or-Kill:
+        it fills the FULL count at an average ≤ the cap, or is killed (0 fill).
+        So it never rests, never partials, and never pays past the cap — a fast
+        move that would breach the cap kills the order (caught by the caller's
+        naked-leg handling) rather than chasing a runaway price.
+        """
+        side = side.lower()
+        assert side in ("yes", "no"), "side must be 'yes' or 'no'"
+        max_price_cents = max(1, min(99, int(round(max_price_cents))))
+        buy_max_cost = int(count) * max_price_cents   # cents
+
+        body = {
+            "ticker": ticker,
+            "client_order_id": str(uuid.uuid4()),
+            "action": "buy",
+            "side": side,
+            "count": int(count),
+            "type": "market",
+            "buy_max_cost": buy_max_cost,
+        }
+
+        tag = f"[kalshi {label}]".strip()
+        if self.dry_run:
+            print(f"{tag} [DRY-RUN] MARKET BUY {count} {side.upper()} "
+                  f"≤{max_price_cents}¢/ct (cap ${buy_max_cost/100:.2f})  ({ticker})")
+            return {"status": "DRY-RUN", "filled": int(count), "order": body}
+
+        if not self.ready:
+            return {"status": "FAILED", "filled": 0, "error": "auth not ready"}
+
+        try:
+            r = self._session.post(f"{KALSHI_BASE}/portfolio/orders", json=body, timeout=8)
+            if r.status_code in (200, 201):
+                data = r.json()
+                order = data.get("order") or {}
+                oid = order.get("order_id") or data.get("order_id")
+                filled = _fill_count(order)
+                if filled >= count:
+                    print(f"{tag} FILLED {filled}/{count} {side.upper()} "
+                          f"(market, ≤{max_price_cents}¢/ct) → {oid}")
+                    return {"status": "PLACED", "filled": filled, "order_id": oid, "response": data}
+                # Fill-or-Kill: a short fill means the full count couldn't be had
+                # at ≤cap, so Kalshi killed it (filled 0). Nothing rests. Report
+                # the real fill so the caller treats the leg as un-hedged.
+                print(f"{tag} MARKET KILLED ({filled}/{count}) — couldn't fill at "
+                      f"≤{max_price_cents}¢/ct (thin book / price moved) → {oid}")
+                return {"status": "PARTIAL" if filled > 0 else "UNFILLED",
+                        "filled": filled, "order_id": oid, "response": data}
+            print(f"{tag} REJECTED {r.status_code}: {r.text[:160]}")
+            return {"status": "REJECTED", "filled": 0, "code": r.status_code, "error": r.text[:200]}
+        except requests.RequestException as e:
+            print(f"{tag} ERROR: {e}")
+            return {"status": "FAILED", "filled": 0, "error": str(e)}
+
+    # ------------------------------------------------------------------
+    def cancel_order(self, order_id: str) -> bool:
+        """Cancel a resting order so an unfilled hedge can't fill later at a bad
+        time. Returns True on success."""
+        if not order_id or self.dry_run or not self.ready:
+            return False
+        try:
+            r = self._session.delete(f"{KALSHI_BASE}/portfolio/orders/{order_id}", timeout=8)
+            ok = r.status_code in (200, 201, 202, 204)
+            print(f"[kalshi cancel] {order_id} → {'OK' if ok else r.status_code}")
+            return ok
+        except requests.RequestException:
+            return False
 
 
 # ---------------------------------------------------------------------------
@@ -131,6 +229,19 @@ class KalshiOrderClient:
 # ---------------------------------------------------------------------------
 
 import math
+
+
+def _fill_count(order: Dict) -> int:
+    """Contracts actually filled, from a Kalshi order object. A resting (unfilled)
+    limit reports 0 even though the POST returned 200."""
+    for k in ("fill_count", "fill_count_fp"):
+        v = order.get(k)
+        if v is not None:
+            try:
+                return int(round(float(v)))
+            except (TypeError, ValueError):
+                pass
+    return 0
 
 
 def estimate_fee_cents(price_cents: int, count: int) -> int:
