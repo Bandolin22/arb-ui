@@ -194,6 +194,7 @@ class KalshiOrderClient:
         count: int,             # number of contracts
         max_price_cents: int,   # hard ceiling — never pay more than this/contract
         label: str = "",
+        book_ask_cents: Optional[int] = None,  # caller-supplied live ask (WS gate)
     ) -> Dict:
         """One-tap market-style BUY, priced off the LIVE order book.
 
@@ -228,8 +229,11 @@ class KalshiOrderClient:
         if not self.ready:
             return {"status": "FAILED", "filled": 0, "error": "auth not ready"}
 
-        # Reprice off the live book — never trust the stale WS quote.
-        real_ask = self._best_ask_cents(ticker, side)
+        # Use the caller's live ask when supplied (the WS-book gate already read
+        # it this tick) — avoids a second, possibly-disagreeing REST fetch that
+        # could refuse an order the gate just approved (→ naked paired leg). Only
+        # fall back to a REST read when no ask was handed in.
+        real_ask = book_ask_cents if book_ask_cents is not None else self._best_ask_cents(ticker, side)
         if real_ask is None:
             print(f"{tag} no live {side.upper()} liquidity — not placing (UNFILLED)")
             return {"status": "UNFILLED", "filled": 0, "error": "empty book"}
