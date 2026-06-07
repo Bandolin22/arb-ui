@@ -25,6 +25,7 @@ Safety: dry_run=True by default. Real orders only when explicitly armed.
 from __future__ import annotations
 
 import os
+import time
 import uuid
 from typing import Dict, Optional
 
@@ -253,28 +254,40 @@ class KalshiOrderClient:
             "type": "limit",
             ("yes_price" if side == "yes" else "no_price"): price,
         }
-        try:
-            r = self._session.post(f"{KALSHI_BASE}/portfolio/orders", json=body, timeout=8)
-            if r.status_code in (200, 201):
-                data = r.json()
-                order = data.get("order") or {}
-                oid = order.get("order_id") or data.get("order_id")
-                filled = _filled_from_order(order, count)
-                if filled >= count:
-                    print(f"{tag} FILLED {filled}/{count} {side.upper()} @ ~{real_ask}¢ (≤{price}¢) → {oid}")
-                    return {"status": "PLACED", "filled": filled, "order_id": oid, "response": data}
-                # Book thinned between read and place — cancel any remainder so it
-                # can't fill later and strand the paired leg.
-                if oid:
-                    self.cancel_order(oid)
-                print(f"{tag} ONLY {filled}/{count} FILLED @ ≤{price}¢ — remainder canceled → {oid}")
-                return {"status": "PARTIAL" if filled > 0 else "UNFILLED",
-                        "filled": filled, "order_id": oid, "response": data}
-            print(f"{tag} REJECTED {r.status_code}: {r.text[:160]}")
-            return {"status": "REJECTED", "filled": 0, "code": r.status_code, "error": r.text[:200]}
-        except requests.RequestException as e:
-            print(f"{tag} ERROR: {e}")
-            return {"status": "FAILED", "filled": 0, "error": str(e)}
+        # Retry on 429 (rate limit). A 429 means the order was NOT placed, and the
+        # SAME client_order_id is reused, so this is idempotent — it can never
+        # double-fill, only recover a transient rate-limit that would otherwise
+        # strand the Poly leg. Short backoff lets the budget refill.
+        for attempt in range(KALSHI_429_RETRIES + 1):
+            try:
+                r = self._session.post(f"{KALSHI_BASE}/portfolio/orders", json=body, timeout=8)
+            except requests.RequestException as e:
+                print(f"{tag} ERROR: {e}")
+                return {"status": "FAILED", "filled": 0, "error": str(e)}
+            if r.status_code == 429 and attempt < KALSHI_429_RETRIES:
+                wait = 0.4 * (attempt + 1)
+                print(f"{tag} 429 rate-limited — retry {attempt+1}/{KALSHI_429_RETRIES} in {wait:.1f}s")
+                time.sleep(wait)
+                continue
+            break
+
+        if r.status_code in (200, 201):
+            data = r.json()
+            order = data.get("order") or {}
+            oid = order.get("order_id") or data.get("order_id")
+            filled = _filled_from_order(order, count)
+            if filled >= count:
+                print(f"{tag} FILLED {filled}/{count} {side.upper()} @ ~{real_ask}¢ (≤{price}¢) → {oid}")
+                return {"status": "PLACED", "filled": filled, "order_id": oid, "response": data}
+            # Book thinned between read and place — cancel any remainder so it
+            # can't fill later and strand the paired leg.
+            if oid:
+                self.cancel_order(oid)
+            print(f"{tag} ONLY {filled}/{count} FILLED @ ≤{price}¢ — remainder canceled → {oid}")
+            return {"status": "PARTIAL" if filled > 0 else "UNFILLED",
+                    "filled": filled, "order_id": oid, "response": data}
+        print(f"{tag} REJECTED {r.status_code}: {r.text[:160]}")
+        return {"status": "REJECTED", "filled": 0, "code": r.status_code, "error": r.text[:200]}
 
     # ------------------------------------------------------------------
     def cancel_order(self, order_id: str) -> bool:

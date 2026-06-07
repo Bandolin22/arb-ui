@@ -156,6 +156,54 @@ class PolyOrderClient:
             return {"status": "FAILED", "error": str(e), "filled_size": 0.0}
 
     # ------------------------------------------------------------------
+    def place_fok_sell(
+        self,
+        token_id: str,
+        shares: float,
+        min_price: float = 0.01,
+        label: str = "",
+    ) -> Dict:
+        """SELL `shares` of `token_id` via FAK at ≥ `min_price` — used to UNWIND a
+        naked Poly leg when the Kalshi hedge failed. Priced low (default 1¢) so it
+        crosses the bids and fills NOW at the best bid (Poly is liquid). Returns
+        `filled_size` = shares actually sold (from the order's makingAmount, which
+        for a SELL is the shares given — mirror of the BUY's takingAmount)."""
+        sell_price = round(max(0.01, min(0.99, min_price)), 2)
+        tag = f"[poly {label}]".strip()
+
+        if self.dry_run:
+            print(f"{tag} [DRY-RUN] FAK SELL {shares} @ ≥{sell_price}  (token {token_id[:14]}…)")
+            return {"status": "DRY-RUN", "token_id": token_id, "filled_size": float(shares)}
+
+        if not self.ready:
+            return {"status": "FAILED", "error": "client not ready", "filled_size": 0.0}
+
+        from py_clob_client_v2.clob_types import MarketOrderArgsV2
+        from py_clob_client_v2 import OrderType
+        from py_clob_client_v2.order_builder.constants import SELL
+
+        try:
+            args = MarketOrderArgsV2(
+                token_id   = token_id,
+                amount     = float(shares),   # SELL: amount = shares to sell
+                side       = SELL,
+                price      = sell_price,
+                order_type = OrderType.FAK,
+            )
+            resp = self._client.create_and_post_market_order(args, order_type=OrderType.FAK)
+            sold = _sold_shares(resp)
+            oid = (resp or {}).get("orderID") or (resp or {}).get("id")
+            body = str(resp).lower()
+            if sold <= 0 or any(k in body for k in ("not match", "unmatch", "no match")):
+                print(f"{tag} FAK SELL UNFILLED (resp={resp})")
+                return {"status": "UNFILLED", "response": resp, "filled_size": 0.0}
+            print(f"{tag} FAK SOLD {sold:.4f} shares (≥ {sell_price}) → {oid}")
+            return {"status": "PLACED", "order_id": oid, "response": resp, "filled_size": sold}
+        except Exception as e:
+            print(f"{tag} FAK SELL ERROR: {e}")
+            return {"status": "FAILED", "error": str(e), "filled_size": 0.0}
+
+    # ------------------------------------------------------------------
     def get_balance_usdc(self) -> Optional[float]:
         """Available USDC collateral on the CLOB (V2 exchange), in dollars.
         Returns None if it cannot be fetched."""
@@ -187,6 +235,20 @@ def _filled_shares(resp: Dict) -> float:
         return 0.0
     try:
         return float(resp.get("takingAmount") or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _sold_shares(resp: Dict) -> float:
+    """Shares actually sold by a SELL order — the `makingAmount` (shares given).
+    Mirror of `_filled_shares` (which reads `takingAmount` for a BUY)."""
+    if not isinstance(resp, dict):
+        return 0.0
+    status = str(resp.get("status", "")).lower()
+    if status in ("unmatched", "cancelled", "canceled"):
+        return 0.0
+    try:
+        return float(resp.get("makingAmount") or 0.0)
     except (TypeError, ValueError):
         return 0.0
 
