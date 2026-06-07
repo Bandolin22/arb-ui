@@ -612,6 +612,15 @@ def main() -> None:
                 break
             except Exception as exc:
                 error = str(exc)
+                # Persist the full traceback so a swallowed loop error (e.g. a bug
+                # in execute() after a leg filled) is VISIBLE, not silent.
+                try:
+                    import traceback, datetime as _dt
+                    with open("arb_errors.log", "a", encoding="utf-8") as _f:
+                        _f.write(f"\n=== {_dt.datetime.now().isoformat()} ===\n")
+                        _f.write(traceback.format_exc())
+                except OSError:
+                    pass
                 _render(_build_display(poly_markets, kalshi_markets, trackers, executor, settlement, error))
                 render_secs = REFRESH_SECS
                 time.sleep(TICK)

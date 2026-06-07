@@ -1,6 +1,69 @@
-2026-06-03 23:40:50,392  polymarket INFO    WS connected, subscribed to 2 tokens
-2026-06-04 01:54:36,373  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/auth/derive-api-key "HTTP/2 200 OK"
-2026-06-04 01:54:40,255  polymarket INFO    WS connected, subscribed to 2 tokens
-2026-06-04 02:01:09,396  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/auth/derive-api-key "HTTP/2 200 OK"
-2026-06-04 02:01:13,268  polymarket INFO    WS connected, subscribed to 2 tokens
-2026-06-04 02:01:13,301  kalshi     INFO    Kalshi WS connected, subscribed: ['KXETH15M-26JUN040515-15']
+2026-06-07 00:18:47,217  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/time "HTTP/2 200 OK"
+2026-06-07 00:18:48,080  httpx      INFO    HTTP Request: POST https://clob.polymarket.com/auth/api-key "HTTP/2 400 Bad Request"
+2026-06-07 00:18:48,080  py_clob_client_v2.http_helpers.helpers ERROR   [py_clob_client_v2] request error status=400 url=https://clob.polymarket.com/auth/api-key body={"error":"Could not create api key"}
+
+2026-06-07 00:18:48,345  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/time "HTTP/2 200 OK"
+2026-06-07 00:18:48,680  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/auth/derive-api-key "HTTP/2 200 OK"
+2026-06-07 00:18:55,618  polymarket INFO    WS connected, subscribed to 2 tokens
+2026-06-07 00:18:55,744  kalshi     INFO    Kalshi WS connected, subscribed: ['KXBTC15M-26JUN070330-30']
+2026-06-07 00:23:10,880  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/time "HTTP/2 200 OK"
+2026-06-07 00:23:11,328  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/balance-allowance?signature_type=3&asset_type=COLLATERAL "HTTP/2 200 OK"
+2026-06-07 00:23:14,290  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/version "HTTP/2 200 OK"
+2026-06-07 00:23:14,581  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/markets-by-token/16038972513557967392464683967103422186426626597932022490122716214694589132870 "HTTP/2 200 OK"
+2026-06-07 00:23:14,853  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/clob-markets/0xfd3cbb0cb6834ca877d85707d810e482a13235658206ad364cd088f1012747e4 "HTTP/2 200 OK"
+2026-06-07 00:23:15,121  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/time "HTTP/2 200 OK"
+2026-06-07 00:23:15,675  httpx      INFO    HTTP Request: POST https://clob.polymarket.com/order "HTTP/2 400 Bad Request"
+2026-06-07 00:23:15,676  py_clob_client_v2.http_helpers.helpers ERROR   [py_clob_client_v2] request error status=400 url=https://clob.polymarket.com/order body={"error":"no orders found to match with FAK order. FAK orders are partially filled or killed if no match is found.","orderID":"0x9307d3c647a6577b9068616d5ee6643c895d848855fc5d1c6411912991f08039"}
+2026-06-07 00:24:15,093  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/time "HTTP/2 200 OK"
+2026-06-07 00:24:15,425  httpx      INFO    HTTP Request: POST https://clob.polymarket.com/auth/api-key "HTTP/2 400 Bad Request"
+2026-06-07 00:24:15,426  py_clob_client_v2.http_helpers.helpers ERROR   [py_clob_client_v2] request error status=400 url=https://clob.polymarket.com/auth/api-key body={"error":"Could not create api key"}
+
+2026-06-07 00:24:15,676  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/time "HTTP/2 200 OK"
+2026-06-07 00:24:15,956  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/auth/derive-api-key "HTTP/2 200 OK"
+2026-06-07 00:24:21,541  polymarket INFO    WS connected, subscribed to 2 tokens
+2026-06-07 00:24:22,107  kalshi     INFO    Kalshi WS connected, subscribed: ['KXBTC15M-26JUN070330-30']
+2026-06-07 00:24:33,135  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/time "HTTP/2 200 OK"
+2026-06-07 00:24:33,426  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/balance-allowance?signature_type=3&asset_type=COLLATERAL "HTTP/2 200 OK"
+2026-06-07 00:24:35,711  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/version "HTTP/2 200 OK"
+2026-06-07 00:24:36,001  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/markets-by-token/16038972513557967392464683967103422186426626597932022490122716214694589132870 "HTTP/2 200 OK"
+2026-06-07 00:24:36,282  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/clob-markets/0xfd3cbb0cb6834ca877d85707d810e482a13235658206ad364cd088f1012747e4 "HTTP/2 200 OK"
+2026-06-07 00:24:36,563  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/time "HTTP/2 200 OK"
+2026-06-07 00:24:37,143  httpx      INFO    HTTP Request: POST https://clob.polymarket.com/order "HTTP/2 200 OK"
+2026-06-07 00:24:37,452  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/time "HTTP/2 200 OK"
+2026-06-07 00:24:37,806  httpx      INFO    HTTP Request: POST https://clob.polymarket.com/order "HTTP/2 400 Bad Request"
+2026-06-07 00:24:37,806  py_clob_client_v2.http_helpers.helpers ERROR   [py_clob_client_v2] request error status=400 url=https://clob.polymarket.com/order body={"error":"not enough balance / allowance: the balance is not enough -\u003e balance: 0, order amount: 5000000"}
+2026-06-07 00:25:03,694  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/time "HTTP/2 200 OK"
+2026-06-07 00:25:04,057  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/balance-allowance?signature_type=3&asset_type=COLLATERAL "HTTP/2 200 OK"
+2026-06-07 00:25:05,107  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/time "HTTP/2 200 OK"
+2026-06-07 00:25:05,657  httpx      INFO    HTTP Request: POST https://clob.polymarket.com/order "HTTP/2 400 Bad Request"
+2026-06-07 00:25:05,658  py_clob_client_v2.http_helpers.helpers ERROR   [py_clob_client_v2] request error status=400 url=https://clob.polymarket.com/order body={"error":"no orders found to match with FAK order. FAK orders are partially filled or killed if no match is found.","orderID":"0xb0542c99bd593a3685a45327626d09c5f220752600a0ca4e750e4196d64d9d02"}
+2026-06-07 00:38:19,465  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/time "HTTP/2 200 OK"
+2026-06-07 00:38:19,796  httpx      INFO    HTTP Request: POST https://clob.polymarket.com/auth/api-key "HTTP/2 400 Bad Request"
+2026-06-07 00:38:19,796  py_clob_client_v2.http_helpers.helpers ERROR   [py_clob_client_v2] request error status=400 url=https://clob.polymarket.com/auth/api-key body={"error":"Could not create api key"}
+
+2026-06-07 00:38:20,070  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/time "HTTP/2 200 OK"
+2026-06-07 00:38:20,354  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/auth/derive-api-key "HTTP/2 200 OK"
+2026-06-07 00:38:24,487  polymarket INFO    WS connected, subscribed to 2 tokens
+2026-06-07 00:38:24,871  kalshi     INFO    Kalshi WS connected, subscribed: ['KXBTC15M-26JUN070345-45']
+2026-06-07 00:38:49,766  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/time "HTTP/2 200 OK"
+2026-06-07 00:38:50,041  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/balance-allowance?signature_type=3&asset_type=COLLATERAL "HTTP/2 200 OK"
+2026-06-07 00:38:52,934  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/version "HTTP/2 200 OK"
+2026-06-07 00:38:53,196  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/tick-size?token_id=70113838555551383154525297881591208722576543749869784518842565297777272583320 "HTTP/2 200 OK"
+2026-06-07 00:38:53,579  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/neg-risk?token_id=70113838555551383154525297881591208722576543749869784518842565297777272583320 "HTTP/2 200 OK"
+2026-06-07 00:38:53,869  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/time "HTTP/2 200 OK"
+2026-06-07 00:38:54,470  httpx      INFO    HTTP Request: POST https://clob.polymarket.com/order "HTTP/2 200 OK"
+2026-06-07 00:39:22,466  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/time "HTTP/2 200 OK"
+2026-06-07 00:39:22,761  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/balance-allowance?signature_type=3&asset_type=COLLATERAL "HTTP/2 200 OK"
+2026-06-07 00:39:24,701  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/time "HTTP/2 200 OK"
+2026-06-07 00:39:25,476  httpx      INFO    HTTP Request: POST https://clob.polymarket.com/order "HTTP/2 400 Bad Request"
+2026-06-07 00:39:25,476  py_clob_client_v2.http_helpers.helpers ERROR   [py_clob_client_v2] request error status=400 url=https://clob.polymarket.com/order body={"error":"no orders found to match with FAK order. FAK orders are partially filled or killed if no match is found.","orderID":"0xfafab3a9810765ffdf4748ae289cb2491ad6cacbc5a9e6b00b45138ac8bfa3d4"}
+2026-06-07 00:43:46,317  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/time "HTTP/2 200 OK"
+2026-06-07 00:43:46,627  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/balance-allowance?signature_type=3&asset_type=COLLATERAL "HTTP/2 200 OK"
+2026-06-07 00:43:51,133  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/tick-size?token_id=114592303802679481607661601771967989232581889595676928651224203385233135683180 "HTTP/2 200 OK"
+2026-06-07 00:43:51,453  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/neg-risk?token_id=114592303802679481607661601771967989232581889595676928651224203385233135683180 "HTTP/2 200 OK"
+2026-06-07 00:43:51,793  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/time "HTTP/2 200 OK"
+2026-06-07 00:43:52,413  httpx      INFO    HTTP Request: POST https://clob.polymarket.com/order "HTTP/2 400 Bad Request"
+2026-06-07 00:43:52,414  py_clob_client_v2.http_helpers.helpers ERROR   [py_clob_client_v2] request error status=400 url=https://clob.polymarket.com/order body={"error":"no orders found to match with FAK order. FAK orders are partially filled or killed if no match is found.","orderID":"0x0e6f5e40de07fd996bf8102828083d0d71daaa2913d095bb03b11beb55391a8f"}
+2026-06-07 00:44:04,004  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/time "HTTP/2 200 OK"
+2026-06-07 00:44:04,275  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/balance-allowance?signature_type=3&asset_type=COLLATERAL "HTTP/2 200 OK"
+2026-06-07 00:45:21,363  polymarket INFO    WS connected, subscribed to 2 tokens

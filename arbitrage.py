@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import math
 import os
+import threading
 import time
 import uuid
 from datetime import datetime
@@ -424,7 +425,6 @@ class ArbExecutor:
         # the Poly we've actually secured, so a failed/unfillable Poly completing
         # leg can NEVER leave a naked Kalshi position. (Mirrors execute().)
         placed = []
-        gate_best = None        # live Kalshi ask from the gate below (reused at order time)
 
         def _place_hedge_leg(platform, leg, qty):
             qty = int(qty)
@@ -447,45 +447,36 @@ class ArbExecutor:
                 return
             if not self.dry_run and not self._hedge_leg_affordable(platform, leg, qty):
                 return
-            res, filled = self._place_leg(
-                leg, qty, kalshi_book_ask=(gate_best if platform == "kalshi" else None))
+            try:
+                res, filled = self._place_leg(leg, qty)
+            except Exception:
+                return   # a thrown leg places nothing; Kalshi-first means no naked Poly
             f = min(qty, int(math.floor(filled)))   # never lock more than asked
             if f > 0:
                 locked[platform] += f
                 self._bal_ts = 0.0
                 placed.append((platform, leg, f, res))
 
-        # WS-BOOK GATE on the completion too: don't buy the Poly completing leg
-        # unless the Kalshi completing leg is fillable NOW — otherwise Poly fills
-        # and Kalshi can't, leaving a naked Poly completion. Skip → hold instead.
+        # No predictive book-gate (the ORDER is the test, like execute()). Kalshi-
+        # first ordering below guarantees no Poly is bought unless Kalshi fills.
+        # 1) KALSHI completing leg FIRST — same rule: no Poly unless Kalshi fills.
         if kalshi_need > 0:
-            gate_qty = min(poly_need, kalshi_need) if poly_need > 0 else kalshi_need
-            ok, avail, best, src, kcap = self._kalshi_fillable_now(kalshi, kalshi_leg, gate_qty)
-            if not ok:
-                self._reject("kalshi_thin",
-                             f"complete {kalshi_leg.side} need {gate_qty}≤{kcap}¢ — "
-                             f"book[{src}] {avail} (best {best}¢) — holding, not completing")
-                return
-            gate_best = best   # reuse this ask when placing the Kalshi leg below
-
-        # 1) Poly completing leg FIRST.
+            _place_hedge_leg("kalshi", kalshi_leg, kalshi_need)
+        # 2) Poly only up to the Kalshi now secured — never get ahead of Kalshi,
+        #    so an unfilled Kalshi leg means ZERO Poly bought (no naked Poly
+        #    completion). Poly is never purchased speculatively.
         if poly_need > 0:
-            _place_hedge_leg("poly", poly_leg, poly_need)
-        # 2) Kalshi only up to the Poly now secured — never get ahead of Poly, so
-        #    an unfilled Poly leg means ZERO Kalshi bought (no naked hedge).
-        if kalshi_need > 0:
-            kqty = min(kalshi_need, locked["poly"] - locked["kalshi"])
-            _place_hedge_leg("kalshi", kalshi_leg, kqty)
+            pqty = min(poly_need, locked["kalshi"] - locked["poly"])
+            _place_hedge_leg("poly", poly_leg, pqty)
 
-        # UNWIND: if the Kalshi completing leg under-filled, the completing Poly
-        # leg is unmatched → sell it back so the completion can't strand a naked
-        # Poly leg either (same guarantee as the opens path). Decrement locked so
-        # the box accounting stays balanced.
-        excess = locked["poly"] - locked["kalshi"]
-        if excess > 0:
-            sold = self._sell_naked_poly(coin, poly_leg, excess, context="complete: kalshi short — ")
+        # Poly can never exceed Kalshi here, so no Poly unwind is needed. Any
+        # leftover is unmatched KALSHI (rare — Poly is the reliable taker); flag it.
+        excess_k = locked["kalshi"] - locked["poly"]
+        if excess_k > 0:
+            sold = self._unwind_naked_kalshi(coin, kalshi_leg, excess_k,
+                                             locked["poly"], locked["kalshi"])
             if sold > 0:
-                locked["poly"] -= sold
+                locked["kalshi"] -= sold      # rebalance: those contracts are gone
 
         if not placed:
             return
@@ -619,16 +610,13 @@ class ArbExecutor:
 
     # ------------------------------------------------------------------
     def execute(self, opp: Opportunity, poly: Dict, kalshi: Dict) -> Dict:
-        """Place PolyMarket leg first; place Kalshi only after Poly fills."""
+        """Fire BOTH legs in parallel (same instant → no price drift), then keep
+        the matched pairs and UNWIND any orphan (sell it back) → never naked."""
         key = self._key(poly, kalshi)
 
         trade_id = uuid.uuid4().hex[:6]
         coin = (poly.get("coin") or kalshi.get("coin") or "?").upper()
 
-        # SAFETY: fire the PolyMarket leg FIRST. PolyMarket's thin book is the
-        # leg that can fail (FOK killed); Kalshi is reliable. Placing Kalshi
-        # only AFTER Poly confirms a fill means a Poly failure leaves NO
-        # position — never a naked Kalshi leg (which cost the last $10).
         poly_leg   = opp.lead if opp.lead.platform == "poly" else opp.cover
         kalshi_leg = opp.cover if opp.lead.platform == "poly" else opp.lead
 
@@ -697,50 +685,47 @@ class ArbExecutor:
                 self.paused = False
                 self.pause_reason = ""
 
-        # KALSHI FEASIBILITY GATE — confirm the hedge can actually fill BEFORE we
-        # commit Poly. Kalshi's 15m book often empties in the last ~2 min (and can
-        # move past our price), so placing Poly first without this check is what
-        # leaves a naked leg. Reads the live WS book (zero latency); proceeds only
-        # if there's depth at an acceptable price. Fails CLOSED (no book → no order).
-        ok, avail, best, src, kcap = self._kalshi_fillable_now(kalshi, kalshi_leg, qty)
-        if not ok:
-            self._reject("kalshi_thin",
-                         f"{kalshi_leg.side} need {qty}≤{kcap}¢ — book[{src}] has "
-                         f"{avail} (best ask {best}¢)")
-            return {"poly": {"status": "SKIPPED (kalshi not fillable — no naked leg placed)"},
-                    "kalshi": {"status": f"SKIPPED (book thin {avail}/{qty} @ ≤{kcap}¢ / best {best}¢)"},
-                    "filled": 0, "trade_id": trade_id}
-
         # Count this placement attempt toward the per-window cap NOW (before
         # placing), so even a string of Kalshi failures can't churn out orders
         # every tick — capped at ARB_MAX_ORDERS attempts per window.
         if self.box_mode:
             self._box_opens[key] = self._box_opens.get(key, 0) + 1
 
-        # POLY FIRST (your chosen order). Poly is the liquid leg: it fills, and —
-        # crucially — it can be SOLD BACK reliably. Place Poly, then Kalshi sized
-        # to the actual Poly fill. If Kalshi under-fills, UNWIND the unmatched
-        # Poly (sell it) so we never hold a naked leg — true "both or neither".
-        poly_res, poly_shares = self._place_leg(poly_leg, qty)
-        poly_status = poly_res.get("status", "?")
-        poly_filled = int(math.floor(poly_shares))
-        if poly_filled < 1:
-            return {"poly": poly_res,
-                    "kalshi": {"status": "SKIPPED (poly unfilled — nothing to hedge)"},
-                    "filled": 0, "trade_id": trade_id}
+        # PARALLEL — fire BOTH legs at the SAME instant. Waiting for one leg lets
+        # the other's price drift (in testing Kalshi took ~770ms → the sequential
+        # Poly leg then missed), so only firing together reliably buys both. Each
+        # leg runs in its own thread against its own client (independent → thread-
+        # safe). Reconcile after: keep matched pairs, unwind any orphan. A Kalshi
+        # orphan sells back instantly; a Poly orphan needs on-chain settlement, so
+        # its unwind retries in the background (see _unwind_naked_poly).
+        results: dict = {}
 
-        # Kalshi sized to the REAL Poly fill (reuse the gate's ask, no REST re-check).
-        kalshi_res, kfilled = self._place_leg(kalshi_leg, poly_filled, kalshi_book_ask=best)
+        def _fire(name, leg, q):
+            try:
+                results[name] = self._place_leg(leg, q)
+            except Exception as e:
+                results[name] = ({"status": f"ERROR ({e})", "filled": 0}, 0)
+
+        tp = threading.Thread(target=_fire, args=("poly", poly_leg, qty), daemon=True)
+        tk = threading.Thread(target=_fire, args=("kalshi", kalshi_leg, qty), daemon=True)
+        tp.start(); tk.start()
+        tp.join(timeout=20); tk.join(timeout=20)
+
+        poly_res, poly_shares = results.get("poly", ({"status": "ERROR (timeout)"}, 0.0))
+        kalshi_res, kfilled   = results.get("kalshi", ({"status": "ERROR (timeout)", "filled": 0}, 0))
+        poly_status   = poly_res.get("status", "?")
         kalshi_status = kalshi_res.get("status", "?")
+        poly_filled   = int(math.floor(poly_shares))
 
-        # Account by what ACTUALLY matched, and UNWIND any Poly we couldn't hedge.
-        matched    = min(poly_filled, kfilled)
-        pair_done  = matched >= 1
-        rec_qty    = matched if matched > 0 else qty
-        naked_poly = poly_filled - matched
-        if naked_poly > 0:
-            self._sell_naked_poly(coin, poly_leg, naked_poly,
-                                  context=f"open: kalshi {kfilled}/{poly_filled} — ")
+        # Keep matched pairs; unwind whichever leg over-filled (only one can, since
+        # matched = min). Both fill → matched; otherwise the orphan is sold back.
+        matched   = min(poly_filled, kfilled)
+        pair_done = matched >= 1
+        rec_qty   = matched if matched > 0 else qty
+        if poly_filled > matched:
+            self._unwind_naked_poly(coin, poly_leg, poly_filled - matched, poly_filled, kfilled)
+        if kfilled > matched:
+            self._unwind_naked_kalshi(coin, kalshi_leg, kfilled - matched, poly_filled, kfilled)
 
         # Credit the box tally only with the matched pairs (both legs on).
         box_note = ""
@@ -772,28 +757,71 @@ class ArbExecutor:
         return {"poly": poly_res, "kalshi": kalshi_res, "filled": matched,
                 "trade_id": trade_id}
 
-    def _sell_naked_poly(self, coin: str, poly_leg: Leg, naked: int,
-                         context: str = "") -> int:
-        """Sell `naked` unmatched Poly shares back so no naked directional leg
-        remains ("both or neither"). Poly is liquid → reliably flattens; costs
-        ~the Poly spread. Logs the outcome and RETURNS the shares actually sold
-        (0 if ARB_UNWIND_NAKED=0 or the sell fails). Used by both the opens path
-        and the box-completion path."""
+    def _log_event(self, msg: str) -> None:
+        """Insert a one-liner into the live log + persist it to arb_trades.txt."""
+        self.log_lines.insert(0, msg)
+        self.log_lines = self.log_lines[:30]
+        try:
+            ts = clock.now_utc().astimezone(ET).strftime("%Y-%m-%d %I:%M:%S %p ET")
+            with open("arb_trades.txt", "a", encoding="utf-8") as f:
+                f.write(f"!! {ts} {msg}\n\n")
+        except OSError:
+            pass
+
+    def _unwind_naked_poly(self, coin: str, poly_leg: Leg, naked: int,
+                           poly_filled: int, kfilled: int) -> None:
+        """Poly over-filled vs Kalshi → SELL the unmatched Poly back. BUT Poly
+        shares aren't sellable the instant after buying — the buy must settle
+        on-chain first (selling immediately gives 'balance: 0'). So we retry the
+        sell in a BACKGROUND thread with backoff, instead of failing once and
+        leaving it naked. Doesn't block the trading loop."""
+        if not self.unwind_naked:
+            self._log_event(f"[NAKED-POLY {coin}] {naked} Poly {poly_leg.side.upper()} UNHEDGED "
+                            f"(ARB_UNWIND_NAKED=0). poly {poly_filled}/kalshi {kfilled}.")
+            return
+
+        def _bg():
+            for delay in (3.0, 4.0, 5.0, 6.0):    # wait for the buy to settle, then retry
+                time.sleep(delay)
+                try:
+                    res = self._poly.place_fok_sell(
+                        token_id=poly_leg.token_id, shares=naked, min_price=0.01, label="unwind")
+                    sold = int(math.floor(float(res.get("filled_size") or 0)))
+                except Exception:
+                    sold = 0
+                if sold >= naked:
+                    self._log_event(f"[UNWIND-POLY {coin}] sold {sold}/{naked} naked Poly "
+                                    f"{poly_leg.side.upper()} back → FLAT ✓ (after settlement)")
+                    return
+            self._log_event(f"[UNWIND-POLY {coin}] could NOT flatten {naked} naked Poly "
+                            f"{poly_leg.side.upper()} after retries — FLATTEN MANUALLY "
+                            f"(poly {poly_filled}/kalshi {kfilled})")
+
+        threading.Thread(target=_bg, daemon=True).start()
+
+    def _unwind_naked_kalshi(self, coin: str, kalshi_leg: Leg, naked: int,
+                             poly_filled: int, kfilled: int) -> int:
+        """Kalshi filled but Poly under-filled afterwards → `naked` unhedged
+        Kalshi contracts. SELL them back so no naked leg remains ("both or
+        neither"). We sell into the resting bids (the side that existed when we
+        bought), so it usually flattens; it costs ~the Kalshi spread. Returns the
+        contracts sold; flags loudly if unwind is off or the sell can't flatten."""
         sold = 0
         if self.unwind_naked:
             try:
-                res = self._poly.place_fok_sell(
-                    token_id=poly_leg.token_id, shares=naked, min_price=0.01, label="unwind")
-                sold = int(math.floor(float(res.get("filled_size") or 0)))
+                res = self._kalshi.place_market_sell(
+                    ticker=kalshi_leg.ticker, side=kalshi_leg.side, count=naked,
+                    min_price_cents=1, label="unwind")
+                sold = int(res.get("filled", 0))
             except Exception:
                 sold = 0
             flat = sold >= naked
-            msg = (f"[UNWIND-POLY {coin}] {context}sold {sold}/{naked} naked Poly "
-                   f"{poly_leg.side.upper()} back"
+            msg = (f"[UNWIND-KALSHI {coin}] poly {poly_filled}/kalshi {kfilled} — sold "
+                   f"{sold}/{naked} naked Kalshi {kalshi_leg.side.upper()} back"
                    + ("  → FLAT ✓" if flat else f"  → STILL NAKED {naked - sold}!"))
         else:
-            msg = (f"[NAKED-POLY {coin}] {context}{naked} Poly {poly_leg.side.upper()} "
-                   f"UNHEDGED (ARB_UNWIND_NAKED=0 — not selling).")
+            msg = (f"[NAKED-KALSHI {coin}] {naked} Kalshi {kalshi_leg.side.upper()} UNHEDGED "
+                   f"(ARB_UNWIND_NAKED=0). poly {poly_filled}/kalshi {kfilled}.")
         self.log_lines.insert(0, msg)
         self.log_lines = self.log_lines[:30]
         try:
@@ -888,19 +916,18 @@ class ArbExecutor:
         """
         max_price = min(0.99, leg.ask + self.slippage)
         if leg.platform == "poly":
-            # Budget by the LIMIT price (ask+slippage), not the ask. Polymarket
-            # orders are USDC-amount-based, so sizing at the ask under-fills when
-            # the order fills at the limit (e.g. 4×$0.85=$3.40 buys only 3.95
-            # shares at a $0.86 fill → floors to 3). Budgeting at the limit means
-            # a limit-fill yields the full `qty` whole contracts; the FAK still
-            # only pays the best price ≤ limit, so it costs no more when cheaper.
-            usdc = max(POLY_MIN_USDC, round(qty * max_price, 2))
-            res = self._poly.place_fok_buy(
-                token_id=leg.token_id, usdc_amount=usdc,
-                max_price=max_price, label=f"{leg.role}",
+            # Buy by EXACT share count, not USDC. A USDC-amount market order spends
+            # the whole budget, so a cheaper-than-limit fill OVER-buys (wanted 4,
+            # got 5.9) → leftover naked Poly that can't be sold back (unsettled).
+            # A size-capped FAK limit buys at most `qty` shares. (The $1 Poly min is
+            # guarded upstream by poly_min / box_leg_tiny before we reach here.)
+            res = self._poly.place_fak_buy_shares(
+                token_id=leg.token_id, shares=qty, max_price=max_price, label=f"{leg.role}",
             )
-            if res.get("status") in ("PLACED", "DRY-RUN"):
-                filled = float(res.get("filled_size") or qty)
+            if res.get("status") == "DRY-RUN":
+                filled = float(qty)
+            elif res.get("status") == "PLACED":
+                filled = float(res.get("filled_size") or 0)
             else:
                 filled = 0.0
             return res, filled

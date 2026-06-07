@@ -156,6 +156,54 @@ class PolyOrderClient:
             return {"status": "FAILED", "error": str(e), "filled_size": 0.0}
 
     # ------------------------------------------------------------------
+    def place_fak_buy_shares(
+        self,
+        token_id: str,
+        shares: float,
+        max_price: float,
+        label: str = "",
+    ) -> Dict:
+        """BUY exactly up to `shares` of `token_id` via a SIZE-specified FAK LIMIT
+        at ≤ max_price. Unlike the USDC-amount market order (which spends the whole
+        budget and OVER-buys on a cheap fill), this caps the SHARES — it buys at
+        most `shares`, so it can never strand extra Poly. Fills what's available
+        ≤ max_price now and cancels the rest. Returns filled_size = shares bought."""
+        price = round(min(0.99, max_price), 2)
+        tag = f"[poly {label}]".strip()
+
+        if self.dry_run:
+            print(f"{tag} [DRY-RUN] FAK BUY {shares} shares @ ≤{price:.2f}  (token {token_id[:14]}…)")
+            return {"status": "DRY-RUN", "token_id": token_id, "filled_size": float(shares)}
+        if not self.ready:
+            return {"status": "FAILED", "error": "client not ready", "filled_size": 0.0}
+
+        from py_clob_client_v2.clob_types import OrderArgsV2
+        from py_clob_client_v2 import OrderType
+        from py_clob_client_v2.order_builder.constants import BUY
+
+        try:
+            args = OrderArgsV2(token_id=token_id, price=price, size=float(shares), side=BUY)
+            resp = self._client.create_and_post_order(args, order_type=OrderType.FAK)
+            filled = _filled_shares(resp)
+            oid = (resp or {}).get("orderID") or (resp or {}).get("id")
+            body = str(resp).lower()
+            if filled <= 0 or any(k in body for k in ("not match", "unmatch", "no match")):
+                print(f"{tag} FAK UNFILLED (resp={resp})")
+                return {"status": "UNFILLED", "response": resp, "filled_size": 0.0}
+            print(f"{tag} FAK FILLED {filled:.4f}/{shares} shares (@ ≤{price:.2f}) → {oid}")
+            return {"status": "PLACED", "order_id": oid, "response": resp, "filled_size": filled}
+        except Exception as e:
+            err = str(e).lower()
+            if any(k in err for k in (
+                "no match", "no asks", "not enough liquidity", "couldn't be fully",
+                "fully filled", "killed",
+            )):
+                print(f"{tag} FAK UNFILLED (no liquidity) — {e}")
+                return {"status": "UNFILLED", "error": str(e), "filled_size": 0.0}
+            print(f"{tag} FAK ERROR: {e}")
+            return {"status": "FAILED", "error": str(e), "filled_size": 0.0}
+
+    # ------------------------------------------------------------------
     def place_fok_sell(
         self,
         token_id: str,

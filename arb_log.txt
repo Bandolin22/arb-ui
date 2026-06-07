@@ -1,0 +1,54 @@
+[OPEN]  2026-06-07 03:18:52 AM ET | BTC diff=5.0% | Poly=40.5%  Kalshi=35.5% | Poly > Kalshi
+[CLOSE] 2026-06-07 03:18:54 AM ET | BTC diff=2.5% | peak=5.0% | duration=1s | started=2026-06-07 03:18:52 AM ET
+[OPEN]  2026-06-07 03:19:13 AM ET | BTC diff=4.0% | Poly=33.5%  Kalshi=29.5% | Poly > Kalshi
+[CLOSE] 2026-06-07 03:19:15 AM ET | BTC diff=3.5% | peak=4.0% | duration=1s | started=2026-06-07 03:19:13 AM ET
+[OPEN]  2026-06-07 03:19:19 AM ET | BTC diff=4.0% | Poly=32.5%  Kalshi=28.5% | Poly > Kalshi
+[CLOSE] 2026-06-07 03:19:19 AM ET | BTC diff=2.0% | peak=4.0% | duration=0s | started=2026-06-07 03:19:19 AM ET
+[OPEN]  2026-06-07 03:19:26 AM ET | BTC diff=6.0% | Poly=34.5%  Kalshi=28.5% | Poly > Kalshi
+[CLOSE] 2026-06-07 03:19:26 AM ET | BTC diff=1.0% | peak=6.0% | duration=0s | started=2026-06-07 03:19:26 AM ET
+[OPEN]  2026-06-07 03:19:34 AM ET | BTC diff=6.0% | Poly=32.5%  Kalshi=38.5% | Kalshi > Poly
+[CLOSE] 2026-06-07 03:19:37 AM ET | BTC diff=1.5% | peak=6.0% | duration=2s | started=2026-06-07 03:19:34 AM ET
+[OPEN]  2026-06-07 03:19:45 AM ET | BTC diff=6.0% | Poly=47.0%  Kalshi=41.0% | Poly > Kalshi
+[CLOSE] 2026-06-07 03:19:46 AM ET | BTC diff=1.0% | peak=6.5% | duration=0s | started=2026-06-07 03:19:45 AM ET
+[OPEN]  2026-06-07 03:19:51 AM ET | BTC diff=6.0% | Poly=59.5%  Kalshi=53.5% | Poly > Kalshi
+[CLOSE] 2026-06-07 03:19:52 AM ET | BTC diff=2.0% | peak=7.0% | duration=1s | started=2026-06-07 03:19:51 AM ET
+[OPEN]  2026-06-07 03:19:55 AM ET | BTC diff=5.5% | Poly=55.0%  Kalshi=49.5% | Poly > Kalshi
+[CLOSE] 2026-06-07 03:19:59 AM ET | BTC diff=1.5% | peak=5.5% | duration=3s | started=2026-06-07 03:19:55 AM ET
+[OPEN]  2026-06-07 03:21:02 AM ET | BTC diff=8.5% | Poly=40.5%  Kalshi=49.0% | Kalshi > Poly
+[CLOSE] 2026-06-07 03:21:03 AM ET | BTC diff=3.5% | peak=8.5% | duration=1s | started=2026-06-07 03:21:02 AM ET
+[OPEN]  2026-06-07 03:21:11 AM ET | BTC diff=5.0% | Poly=38.5%  Kalshi=43.5% | Kalshi > Poly
+[CLOSE] 2026-06-07 03:21:11 AM ET | BTC diff=1.5% | peak=5.0% | duration=0s | started=2026-06-07 03:21:11 AM ET
+[OPEN]  2026-06-07 03:21:29 AM ET | BTC diff=4.0% | Poly=39.5%  Kalshi=35.5% | Poly > Kalshi
+[CLOSE] 2026-06-07 03:21:29 AM ET | BTC diff=1.5% | peak=4.0% | duration=0s | started=2026-06-07 03:21:29 AM ET
+[OPEN]  2026-06-07 03:21:31 AM ET | BTC diff=4.5% | Poly=39.5%  Kalshi=44.0% | Kalshi > Poly
+[CLOSE] 2026-06-07 03:21:32 AM ET | BTC diff=3.0% | peak=5.0% | duration=0s | started=2026-06-07 03:21:31 AM ET
+[OPEN]  2026-06-07 03:21:40 AM ET | BTC diff=4.5% | Poly=39.5%  Kalshi=44.0% | Kalshi > Poly
+[CLOSE] 2026-06-07 03:21:41 AM ET | BTC diff=3.5% | peak=4.5% | duration=0s | started=2026-06-07 03:21:40 AM ET
+[OPEN]  2026-06-07 03:21:55 AM ET | BTC diff=4.5% | Poly=38.5%  Kalshi=43.0% | Kalshi > Poly
+[CLOSE] 2026-06-07 03:21:55 AM ET | BTC diff=3.0% | peak=4.5% | duration=0s | started=2026-06-07 03:21:55 AM ET
+[OPEN]  2026-06-07 03:22:57 AM ET | BTC diff=5.0% | Poly=36.5%  Kalshi=31.5% | Poly > Kalshi
+[CLOSE] 2026-06-07 03:23:05 AM ET | BTC diff=2.0% | peak=12.0% | duration=8s | started=2026-06-07 03:22:57 AM ET
+[OPEN]  2026-06-07 03:23:11 AM ET | BTC diff=4.0% | Poly=32.5%  Kalshi=28.5% | Poly > Kalshi
+[CLOSE] 2026-06-07 03:23:11 AM ET | BTC diff=2.0% | peak=4.0% | duration=0s | started=2026-06-07 03:23:11 AM ET
+[OPEN]  2026-06-07 03:23:14 AM ET | BTC diff=25.0% | Poly=52.5%  Kalshi=27.5% | Poly > Kalshi
+[CLOSE] 2026-06-07 03:23:15 AM ET | BTC diff=2.0% | peak=25.0% | duration=0s | started=2026-06-07 03:23:14 AM ET
+[OPEN]  2026-06-07 03:23:15 AM ET | BTC diff=9.0% | Poly=45.5%  Kalshi=54.5% | Kalshi > Poly
+[CLOSE] 2026-06-07 03:23:16 AM ET | BTC diff=2.5% | peak=9.0% | duration=0s | started=2026-06-07 03:23:15 AM ET
+[OPEN]  2026-06-07 03:24:29 AM ET | BTC diff=5.5% | Poly=68.5%  Kalshi=63.0% | Poly > Kalshi
+[CLOSE] 2026-06-07 03:24:37 AM ET | BTC diff=2.5% | peak=8.0% | duration=7s | started=2026-06-07 03:24:29 AM ET
+[OPEN]  2026-06-07 03:24:42 AM ET | BTC diff=4.5% | Poly=78.5%  Kalshi=83.0% | Kalshi > Poly
+[CLOSE] 2026-06-07 03:24:47 AM ET | BTC diff=4.0% | peak=5.0% | duration=5s | started=2026-06-07 03:24:42 AM ET
+[OPEN]  2026-06-07 03:24:59 AM ET | BTC diff=5.0% | Poly=78.5%  Kalshi=83.5% | Kalshi > Poly
+[CLOSE] 2026-06-07 03:25:11 AM ET | BTC diff=3.4% | peak=10.7% | duration=12s | started=2026-06-07 03:24:59 AM ET
+[OPEN]  2026-06-07 03:38:32 AM ET | BTC diff=10.0% | Poly=53.5%  Kalshi=63.5% | Kalshi > Poly
+[CLOSE] 2026-06-07 03:39:08 AM ET | BTC diff=3.0% | peak=17.0% | duration=36s | started=2026-06-07 03:38:32 AM ET
+[OPEN]  2026-06-07 03:39:10 AM ET | BTC diff=14.0% | Poly=46.5%  Kalshi=60.5% | Kalshi > Poly
+[CLOSE] 2026-06-07 03:40:55 AM ET | BTC diff=4.0% | peak=31.5% | duration=105s | started=2026-06-07 03:39:10 AM ET
+[OPEN]  2026-06-07 03:40:59 AM ET | BTC diff=11.0% | Poly=40.5%  Kalshi=51.5% | Kalshi > Poly
+[CLOSE] 2026-06-07 03:43:51 AM ET | BTC diff=1.0% | peak=47.0% | duration=172s | started=2026-06-07 03:40:59 AM ET
+[OPEN]  2026-06-07 03:43:56 AM ET | BTC diff=5.0% | Poly=14.5%  Kalshi=19.5% | Kalshi > Poly
+[CLOSE] 2026-06-07 03:43:57 AM ET | BTC diff=4.0% | peak=5.0% | duration=0s | started=2026-06-07 03:43:56 AM ET
+[OPEN]  2026-06-07 03:44:00 AM ET | BTC diff=7.0% | Poly=24.5%  Kalshi=17.5% | Poly > Kalshi
+[CLOSE] 2026-06-07 03:44:46 AM ET | BTC diff=2.5% | peak=89.0% | duration=45s | started=2026-06-07 03:44:00 AM ET
+[OPEN]  2026-06-07 03:44:47 AM ET | BTC diff=49.5% | Poly=99.5%  Kalshi=50.0% | Poly > Kalshi
+[CLOSE] 2026-06-07 03:45:00 AM ET | BTC diff=49.0% | peak=49.5% | duration=12s | started=2026-06-07 03:44:47 AM ET
