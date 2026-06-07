@@ -98,6 +98,12 @@ class ArbExecutor:
         # Skip completing a leg whose price has already run past this — a
         # near-certain outcome leg isn't worth buying just to lock a set.
         self.box_hedge_max_leg  = float(os.getenv("ARB_BOX_HEDGE_MAX_LEG", "0.90"))
+        # Defensive completion must not LOCK A LOSS. Owning all 4 quarters pays
+        # exactly $2, so the completing pair (the two opposite quarters) must cost
+        # ≤ this. > $1.00 means the box settles below cost. Default 1.00 = never
+        # lock a loss (only complete defensively when it still nets a profit);
+        # raise toward ~1.05 to allow break-even insurance against disagreement.
+        self.box_force_max_cost = float(os.getenv("ARB_BOX_FORCE_MAX_COST", "1.00"))
         # Only hedge when the outcome is still in doubt (disagreement is likely).
         # If BOTH platforms' YES are decisively on the same side — past 0.5 by at
         # least this margin — they'll almost certainly settle the same, so keep
@@ -153,7 +159,8 @@ class ArbExecutor:
         self._near_miss = {"avoid_band", "illiquid_poly", "illiquid_kalshi",
                            "stale", "near_expiry", "just_opened", "max_orders",
                            "box_full", "no_balance", "box_leg_costly", "box_agree",
-                           "box_leg_tiny", "poly_min", "box_closing", "kalshi_thin"}
+                           "box_leg_tiny", "poly_min", "box_closing", "kalshi_thin",
+                           "box_costly"}
 
     def _reject(self, reason: str, detail: str = "") -> None:
         self.last_reject = f"{reason}" + (f" ({detail})" if detail else "")
@@ -291,9 +298,9 @@ class ArbExecutor:
     # ------------------------------------------------------------------
     def force_complete_open_boxes(self, pby: Dict, kby: Dict) -> None:
         """Near each window's close, complete any still-one-sided box by buying
-        the missing opposite legs — even at break-even — so an un-matched
-        position can't take the full disagreement loss. Skipped if completion
-        would cost more than ARB_BOX_FORCE_MAX_COST per contract.
+        the missing opposite legs — so an un-matched position can't take the full
+        disagreement loss. Skipped (HOLD) if the completing pair would cost more
+        than ARB_BOX_FORCE_MAX_COST per contract (i.e. lock a loss).
 
         Call once per tick (box mode only). It reuses execute()'s completion
         path, so the same poly-first ordering, balance gate, and box accounting
@@ -388,6 +395,22 @@ class ArbExecutor:
                              ticker=kalshi.get("ticker", ""), fee=self.kalshi_fee)
         if poly_leg.ask is None or kalshi_leg.ask is None:
             return
+
+        # NEVER LOCK A LOSS on the defensive hedge. The completing pair (both
+        # opposite quarters) plus the open already paid must net ≤ $2; since the
+        # open had edge (< $1), a completing pair ≤ box_force_max_cost keeps the
+        # box profitable. If it costs more, the gap has moved against us — HOLD
+        # the directional position (it's +EV when the platforms agree) instead of
+        # buying a guaranteed loss. (Opportunistic completes already cleared the
+        # edge gate, so this only bites the near-expiry defensive path.)
+        if defensive:
+            opp_cost = poly_leg.ask + kalshi_leg.ask
+            if opp_cost > self.box_force_max_cost:
+                self._reject("box_costly",
+                             f"complete {poly_leg.side}{poly_leg.ask:.2f}+"
+                             f"{kalshi_leg.side}{kalshi_leg.ask:.2f}=${opp_cost:.2f} "
+                             f"> ${self.box_force_max_cost:.2f} — HOLD, don't lock a loss")
+                return
 
         if not self.dry_run:
             self._refresh_balances()
