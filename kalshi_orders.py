@@ -241,7 +241,8 @@ class KalshiOrderClient:
             print(f"{tag} live {side.upper()} ask {real_ask}¢ > cap {cap}¢ — price moved "
                   f"past limit, not chasing (raise ARB_KALSHI_MAX_SLIP) (UNFILLED)")
             return {"status": "UNFILLED", "filled": 0, "error": f"ask {real_ask}>cap {cap}"}
-        price = min(cap, real_ask + KALSHI_CROSS_BUFFER_C)
+        # MUST be int — Kalshi rejects a float yes_price/no_price.
+        price = int(round(min(cap, real_ask + KALSHI_CROSS_BUFFER_C)))
 
         body = {
             "ticker": ticker,

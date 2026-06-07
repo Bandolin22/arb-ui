@@ -723,14 +723,15 @@ class ArbExecutor:
         if naked_poly > 0:
             self._flag_naked_poly(coin, poly_leg, naked_poly, poly_filled, kfilled)
 
-        # Update the box tally only with the matched pairs (both legs on).
-        # Reaching here in box mode is always an OPEN (completes are routed to
-        # _hedge_box and returned earlier), so count it toward the per-window
-        # opens cap.
+        # A Poly fill means a position was TAKEN (matched OR naked) — count it
+        # toward the per-window open cap so a string of Kalshi failures (rejects,
+        # rate limits) can't churn out a pile of naked Poly legs every tick.
+        if self.box_mode and poly_filled > 0:
+            self._box_opens[key] = self._box_opens.get(key, 0) + 1
+        # Credit the box tally only with the matched pairs (both legs on).
         box_note = ""
         if self.box_mode and pair_done:
             box[opp.direction] += matched
-            self._box_opens[key] = self._box_opens.get(key, 0) + 1
             boxed   = min(box["PY_KN"], box["PN_KY"])
             exposed = abs(box["PY_KN"] - box["PN_KY"])
             box_note = (f"box [{box_action}]: boxed={boxed} (risk-free)  "

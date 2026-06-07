@@ -487,7 +487,7 @@ def book_fillable(book: Optional[dict], side: str, qty: int,
     opp = book.get("yes" if side.lower() == "no" else "no") or {}
     if not opp:
         return (False, 0, None)
-    best_ask = round(100 - max(opp), 1)
+    best_ask = int(round(100 - max(opp)))     # cents (int — Kalshi prices are int)
     threshold = 100 - int(round(max_price_cents))
     avail = sum(sz for p, sz in opp.items() if p >= threshold)
     return (avail >= int(qty), int(round(avail)), best_ask)
