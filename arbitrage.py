@@ -703,10 +703,10 @@ class ArbExecutor:
         return poly_res, poly_shares, kalshi_res, kfilled
 
     def _place_poly_first(self, poly_leg: Leg, kalshi_leg: Leg, qty: int):
-        """Buy Poly first; buy Kalshi only if Poly filled, sized to the Poly fill.
-        Poly failure → Kalshi never placed (no orphan). NOTE: if Kalshi then fails,
-        the orphan is Poly, which can only be unwound after on-chain settlement
-        (background retry) — less safe than kalshi_first / parallel."""
+        """Buy Poly first; buy Kalshi only if Poly filled, sized to the Poly fill
+        but NEVER above qty. Poly failure → Kalshi never placed (no orphan). NOTE:
+        if Kalshi then fails, the orphan is Poly, which can only be unwound after
+        on-chain settlement (background retry) — less safe than kalshi_first."""
         try:
             poly_res, poly_shares = self._place_leg(poly_leg, qty)
         except Exception as e:
@@ -715,8 +715,11 @@ class ArbExecutor:
         if pf < 1:
             return (poly_res, 0.0,
                     {"status": "SKIPPED (poly unfilled — Kalshi not placed)", "filled": 0}, 0)
+        # Poly can OVER-fill (USDC-capped buy) beyond qty; cap Kalshi at qty so we
+        # don't over-trade. Any excess Poly (pf − matched) is unwound by reconcile.
+        kqty = min(pf, qty)
         try:
-            kalshi_res, kfilled = self._place_leg(kalshi_leg, pf)
+            kalshi_res, kfilled = self._place_leg(kalshi_leg, kqty)
         except Exception as e:
             kalshi_res, kfilled = {"status": f"ERROR ({e})", "filled": 0}, 0
         return poly_res, poly_shares, kalshi_res, kfilled
