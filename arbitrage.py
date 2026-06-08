@@ -722,6 +722,21 @@ class ArbExecutor:
         matched   = min(poly_filled, kfilled)
         pair_done = matched >= 1
         rec_qty   = matched if matched > 0 else qty
+
+        # If Kalshi DIDN'T fully fill, make SURE no Kalshi order is left RESTING on
+        # the book — otherwise it could fill later and re-create a naked Kalshi leg
+        # AFTER we've already sold the Poly side back. place_market_buy cancels its
+        # own remainder, but this backstop also covers a timed-out cancel or an
+        # order id lost to a request error (order placed but response not seen).
+        if kfilled < qty:
+            try:
+                ncx = self._kalshi.cancel_resting(kalshi_leg.ticker)
+                if ncx:
+                    self._log_event(f"[CANCEL-KALSHI {coin}] canceled {ncx} resting order(s) on "
+                                    f"{kalshi_leg.ticker} (Kalshi under-filled {kfilled}/{qty})")
+            except Exception:
+                pass
+
         if poly_filled > matched:
             self._unwind_naked_poly(coin, poly_leg, poly_filled - matched, poly_filled, kfilled)
         if kfilled > matched:

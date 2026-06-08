@@ -340,6 +340,32 @@ class KalshiOrderClient:
         except requests.RequestException:
             return False
 
+    def cancel_resting(self, ticker: str) -> int:
+        """Cancel EVERY still-resting (unfilled) order for `ticker` so none can
+        fill later and strand a leg. Returns how many were canceled.
+
+        Used as a backstop after a leg fails/under-fills: place_market_buy already
+        cancels its OWN remainder, but if that cancel timed out — or the order id
+        was lost to a request error (the order reached Kalshi but the response
+        didn't) — this sweeps the book clean by ticker regardless."""
+        if self.dry_run or not self.ready:
+            return 0
+        try:
+            r = self._session.get(f"{KALSHI_BASE}/portfolio/orders",
+                                  params={"ticker": ticker, "status": "resting", "limit": 100},
+                                  timeout=8)
+            orders = r.json().get("orders", []) if r.status_code == 200 else []
+        except requests.RequestException:
+            return 0
+        canceled = 0
+        for o in orders:
+            oid = o.get("order_id")
+            if oid and self.cancel_order(oid):
+                canceled += 1
+        if canceled:
+            print(f"[kalshi cancel-resting] {ticker} → canceled {canceled} resting order(s)")
+        return canceled
+
 
 # ---------------------------------------------------------------------------
 # Fee estimate (Kalshi trading fee schedule)
