@@ -81,7 +81,8 @@ def _poly_fill_price(res: Dict):
 def _kalshi_fill_price(res: Dict):
     """Average Kalshi fill price ($) from the order response = total fill cost /
     contracts filled (taker_fill_cost_dollars [+maker] / fill_count_fp). None if
-    not filled. Read straight from the create response — no extra API call."""
+    not filled. Works for BUY or SELL (it's the notional value transacted ÷ count).
+    Read straight from the create response — no extra API call."""
     order = ((res or {}).get("response") or {}).get("order") or {}
     try:
         cost = float(order.get("taker_fill_cost_dollars") or 0) \
@@ -90,6 +91,27 @@ def _kalshi_fill_price(res: Dict):
         return (cost / cnt) if cnt else None
     except (TypeError, ValueError, ZeroDivisionError):
         return None
+
+
+def _poly_sell_price(res: Dict):
+    """Average Poly SELL price ($) = USDC received / shares given
+    (takingAmount / makingAmount — the mirror of a BUY). None if not filled."""
+    resp = (res or {}).get("response") or {}
+    try:
+        making = float(resp.get("makingAmount") or 0)   # shares given
+        taking = float(resp.get("takingAmount") or 0)   # USDC received
+        return (taking / making) if making else None
+    except (TypeError, ValueError, ZeroDivisionError):
+        return None
+
+
+def _kalshi_fee_dollars(res: Dict):
+    """Taker fee ($) charged on a Kalshi order, from its response (0 if absent)."""
+    order = ((res or {}).get("response") or {}).get("order") or {}
+    try:
+        return float(order.get("taker_fees_dollars") or 0)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 class ArbExecutor:
@@ -189,6 +211,10 @@ class ArbExecutor:
         self._bal_ts = 0.0
         self._bal_poly_usdc: Optional[float] = None
         self._bal_kalshi_cents: Optional[int] = None
+        # Balance is checked ONCE per 15m window (on rollover), not per order.
+        # This holds the set of window keys we last balance-checked, so we only
+        # re-check (and re-pause/resume) when the markets actually roll over.
+        self._bal_window_keys: frozenset = frozenset()
 
         # Rejection visibility — why a setup did NOT fire.
         self.last_reject: str = ""
@@ -513,8 +539,6 @@ class ArbExecutor:
 
         if not placed:
             return
-        if self.paused:                 # a leg got placed → balances are usable
-            self.paused, self.pause_reason = False, ""
 
         # Credit any NEW fully-locked pairs (both platforms) to the box tally so
         # `exposed` shrinks and settlement sees a completed opposite pair.
@@ -555,12 +579,13 @@ class ArbExecutor:
         return True, qty, None, "none", kcap
 
     def _hedge_leg_affordable(self, platform: str, leg: Leg, qty: int) -> bool:
-        """True if the wallet can fund this single hedge leg (pauses + rejects if not)."""
+        """True if the wallet can fund this single hedge leg. Rejects LOCALLY (skips
+        this leg) if not — it does NOT flip the global window-pause, which is owned
+        solely by refresh_balance_if_new_window (per-window, not per-leg)."""
         if platform == "poly":
             need_usd = max(POLY_MIN_USDC, qty * (leg.ask + self.slippage))
             if self._bal_poly_usdc is not None and self._bal_poly_usdc < need_usd:
-                self.paused, self.pause_reason = True, f"poly ${self._bal_poly_usdc:.2f} < ${need_usd:.2f} (hedge)"
-                self._reject("no_balance", self.pause_reason)
+                self._reject("no_balance", f"poly hedge ${self._bal_poly_usdc:.2f} < ${need_usd:.2f}")
                 return False
         else:
             # Reserve the worst-case spend: a market hedge can pay up to
@@ -569,8 +594,7 @@ class ArbExecutor:
             pc = max(1, min(99, int(round((leg.ask + slip) * 100))))
             need_c = qty * pc + estimate_fee_cents(pc, qty)
             if self._bal_kalshi_cents is None or self._bal_kalshi_cents < need_c:
-                self.paused, self.pause_reason = True, f"kalshi hedge needs ${need_c/100:.2f}"
-                self._reject("no_balance", self.pause_reason)
+                self._reject("no_balance", f"kalshi hedge needs ${need_c/100:.2f}")
                 return False
         return True
 
@@ -758,22 +782,15 @@ class ArbExecutor:
                     "kalshi": {"status": "SKIPPED (poly leg below minimum)"},
                     "filled": 0, "trade_id": trade_id}
 
-        # BALANCE GATE (live only): verify BOTH platforms can fund their leg
-        # BEFORE placing anything. The naked-leg loss happened when Poly filled
-        # but Kalshi had no balance to hedge — so if either side is short we
-        # place nothing and pause the bot.
-        if not self.dry_run:
-            ok, why = self._ensure_balances(poly_leg, kalshi_leg, qty)
-            if not ok:
-                self.paused = True
-                self.pause_reason = why
-                self._reject("no_balance", why)
-                return {"poly": {"status": f"SKIPPED (paused — {why})"},
-                        "kalshi": {"status": "SKIPPED (paused — insufficient balance)"},
-                        "filled": 0, "trade_id": trade_id}
-            if self.paused:                      # balances recovered → resume
-                self.paused = False
-                self.pause_reason = ""
+        # Balance is checked ONCE per 15-minute window (when the market rolls over
+        # — see refresh_balance_if_new_window), NOT per order. So there's no
+        # balance API call here. If that window-level check paused the bot, don't
+        # place anything for the rest of this window.
+        if self.paused and not self.dry_run:
+            self._reject("no_balance", self.pause_reason)
+            return {"poly": {"status": f"SKIPPED (paused — {self.pause_reason})"},
+                    "kalshi": {"status": "SKIPPED (paused — insufficient balance)"},
+                    "filled": 0, "trade_id": trade_id}
 
         # Count this placement attempt toward the per-window cap NOW (before
         # placing), so even a string of Kalshi failures can't churn out orders
@@ -819,9 +836,11 @@ class ArbExecutor:
                 pass
 
         if poly_filled > matched:
-            self._unwind_naked_poly(coin, poly_leg, poly_filled - matched, poly_filled, kfilled)
+            self._unwind_naked_poly(coin, poly_leg, poly_filled - matched, poly_filled, kfilled,
+                                    buy_res=poly_res)
         if kfilled > matched:
-            self._unwind_naked_kalshi(coin, kalshi_leg, kfilled - matched, poly_filled, kfilled)
+            self._unwind_naked_kalshi(coin, kalshi_leg, kfilled - matched, poly_filled, kfilled,
+                                      buy_res=kalshi_res)
 
         # Credit the box tally only with the matched pairs (both legs on).
         box_note = ""
@@ -853,6 +872,28 @@ class ArbExecutor:
         return {"poly": poly_res, "kalshi": kalshi_res, "filled": matched,
                 "trade_id": trade_id}
 
+    def _unwind_loss_str(self, platform: str, buy_res: Dict, sell_res: Dict,
+                         sold: int, buy_count: int) -> str:
+        """Realized loss of an unwind round-trip for the `sold` contracts:
+        what they cost to BUY minus what selling them back returned (incl. fees).
+        Returns ' | loss ≈ $X (bought @a → sold @b)' or '' if prices unknown."""
+        if sold <= 0:
+            return ""
+        if platform == "kalshi":
+            bp = _kalshi_fill_price(buy_res)
+            sp = _kalshi_fill_price(sell_res)
+            if bp is None or sp is None:
+                return ""
+            buy_fee_per = (_kalshi_fee_dollars(buy_res) / buy_count) if buy_count else 0.0
+            loss = sold * (bp - sp) + sold * buy_fee_per + _kalshi_fee_dollars(sell_res)
+        else:  # poly (fees ≈ 0)
+            bp = _poly_fill_price(buy_res)
+            sp = _poly_sell_price(sell_res)
+            if bp is None or sp is None:
+                return ""
+            loss = sold * (bp - sp)
+        return f"  | loss ≈ ${loss:.4f} (bought @{bp:.3f} → sold @{sp:.3f}, incl. fees)"
+
     def _log_event(self, msg: str) -> None:
         """Insert a one-liner into the live log + persist it to arb_trades.txt."""
         self.log_lines.insert(0, msg)
@@ -865,7 +906,7 @@ class ArbExecutor:
             pass
 
     def _unwind_naked_poly(self, coin: str, poly_leg: Leg, naked: int,
-                           poly_filled: int, kfilled: int) -> None:
+                           poly_filled: int, kfilled: int, buy_res: Dict = None) -> None:
         """Poly over-filled vs Kalshi → SELL the unmatched Poly back. BUT Poly
         shares aren't sellable the instant after buying — the buy must settle
         on-chain first (selling immediately gives 'balance: 0'). So we retry the
@@ -879,6 +920,7 @@ class ArbExecutor:
         def _bg():
             for delay in (3.0, 4.0, 5.0, 6.0):    # wait for the buy to settle, then retry
                 time.sleep(delay)
+                res = {}
                 try:
                     res = self._poly.place_fok_sell(
                         token_id=poly_leg.token_id, shares=naked, min_price=0.01, label="unwind")
@@ -886,8 +928,9 @@ class ArbExecutor:
                 except Exception:
                     sold = 0
                 if sold >= naked:
+                    loss = self._unwind_loss_str("poly", buy_res, res, sold, poly_filled)
                     self._log_event(f"[UNWIND-POLY {coin}] sold {sold}/{naked} naked Poly "
-                                    f"{poly_leg.side.upper()} back → FLAT ✓ (after settlement)")
+                                    f"{poly_leg.side.upper()} back → FLAT ✓ (after settlement){loss}")
                     return
             self._log_event(f"[UNWIND-POLY {coin}] could NOT flatten {naked} naked Poly "
                             f"{poly_leg.side.upper()} after retries — FLATTEN MANUALLY "
@@ -896,7 +939,7 @@ class ArbExecutor:
         threading.Thread(target=_bg, daemon=True).start()
 
     def _unwind_naked_kalshi(self, coin: str, kalshi_leg: Leg, naked: int,
-                             poly_filled: int, kfilled: int) -> int:
+                             poly_filled: int, kfilled: int, buy_res: Dict = None) -> int:
         """Kalshi filled but Poly under-filled afterwards → `naked` unhedged
         Kalshi contracts. SELL them back so no naked leg remains ("both or
         neither"). We sell into the resting bids (the side that existed when we
@@ -904,6 +947,7 @@ class ArbExecutor:
         contracts sold; flags loudly if unwind is off or the sell can't flatten."""
         sold = 0
         if self.unwind_naked:
+            res = {}
             try:
                 res = self._kalshi.place_market_sell(
                     ticker=kalshi_leg.ticker, side=kalshi_leg.side, count=naked,
@@ -912,20 +956,15 @@ class ArbExecutor:
             except Exception:
                 sold = 0
             flat = sold >= naked
+            loss = self._unwind_loss_str("kalshi", buy_res, res, sold, kfilled)
             msg = (f"[UNWIND-KALSHI {coin}] poly {poly_filled}/kalshi {kfilled} — sold "
                    f"{sold}/{naked} naked Kalshi {kalshi_leg.side.upper()} back"
-                   + ("  → FLAT ✓" if flat else f"  → STILL NAKED {naked - sold}!"))
+                   + ("  → FLAT ✓" if flat else f"  → STILL NAKED {naked - sold}!")
+                   + loss)
         else:
             msg = (f"[NAKED-KALSHI {coin}] {naked} Kalshi {kalshi_leg.side.upper()} UNHEDGED "
                    f"(ARB_UNWIND_NAKED=0). poly {poly_filled}/kalshi {kfilled}.")
-        self.log_lines.insert(0, msg)
-        self.log_lines = self.log_lines[:30]
-        try:
-            ts = clock.now_utc().astimezone(ET).strftime("%Y-%m-%d %I:%M:%S %p ET")
-            with open("arb_trades.txt", "a", encoding="utf-8") as f:
-                f.write(f"!! {ts} {msg}\n\n")
-        except OSError:
-            pass
+        self._log_event(msg)
         return sold
 
     # ------------------------------------------------------------------
@@ -971,6 +1010,63 @@ class ArbExecutor:
         if self._bal_poly_usdc is not None and self._bal_poly_usdc < poly_need:
             return False, f"poly ${self._bal_poly_usdc:.2f} < ${poly_need:.2f} needed"
         return True, ""
+
+    def refresh_balance_if_new_window(self, pby: Dict, kby: Dict) -> None:
+        """Balance check ONCE per 15-minute window, on ROLLOVER — not per order.
+
+        Called every tick by the monitor. It only does work when the set of live
+        market windows changes (a new 15m market). On a rollover it refreshes both
+        wallets and decides whether there's enough to trade THIS window (pausing
+        if not); during the window, execute() just trusts that pause state and
+        places orders with no balance API call.
+
+        Funding check is sized for one trade at the configured size and a
+        representative leg price (legs of a $1 instrument run ~0.3–0.7; we reserve
+        a conservative 0.70/contract so a normal trade is covered)."""
+        if self.dry_run:
+            return
+        keys = frozenset(self._key(p, kby.get(c))
+                         for c, p in pby.items() if p and kby.get(c))
+        if not keys or keys == self._bal_window_keys:
+            return                                  # same window(s) — already checked
+        self._refresh_balances(force=True)          # the only balance API call now
+
+        # If the balance read FAILED (Kalshi unknown), pause but DON'T commit the
+        # window key — so the next tick RETRIES instead of staying stuck (paused)
+        # for the whole 15-minute window on a transient API blip.
+        if self._bal_kalshi_cents is None:
+            self.paused, self.pause_reason = True, "kalshi balance unknown (window check)"
+            self._reject("no_balance", self.pause_reason)
+            return
+        self._bal_window_keys = keys                # commit only after a good read
+
+        # Balances are known here (Kalshi confirmed non-None above).
+        kalshi_bal = self._bal_kalshi_cents / 100.0
+        poly_bal   = self._bal_poly_usdc
+        bal_str = (f"Poly ${poly_bal:.2f}" if poly_bal is not None else "Poly $?") \
+                  + f"  |  Kalshi ${kalshi_bal:.2f}"
+
+        qty = self.contracts if self.bet_usdc <= 0 else max(1, math.ceil(self.bet_usdc / 0.5))
+        rep_price_c  = 70                            # ~0.70/contract representative leg cost
+        poly_need    = max(POLY_MIN_USDC, qty * rep_price_c / 100.0)
+        kalshi_need  = qty * rep_price_c + estimate_fee_cents(rep_price_c, qty)   # cents
+
+        reasons = []
+        if self._bal_kalshi_cents < kalshi_need:
+            reasons.append(f"kalshi ${kalshi_bal:.2f}<${kalshi_need/100:.2f}")
+        if poly_bal is not None and poly_bal < poly_need:
+            reasons.append(f"poly ${poly_bal:.2f}<${poly_need:.2f}")
+
+        # Always log the balances on a new 15m window (whether OK or paused).
+        if reasons:
+            self.paused, self.pause_reason = True, "; ".join(reasons) + " (window check)"
+            self._reject("no_balance", self.pause_reason)
+            self._log_event(f"[BALANCE] new 15m window — {bal_str}  → PAUSED ({self.pause_reason})")
+        else:
+            was_paused = self.paused
+            self.paused, self.pause_reason = False, ""
+            self._log_event(f"[BALANCE] new 15m window — {bal_str}  → OK"
+                            + ("  (resumed)" if was_paused else ""))
 
     def _base_qty(self, opp: Opportunity) -> int:
         """Default contract count: from the USDC budget on the (cheaper) cover
