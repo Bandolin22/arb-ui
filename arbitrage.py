@@ -66,6 +66,32 @@ class Opportunity:
     direction: str = ""               # "PY_KN" (PolyYES+KalshiNO) | "PN_KY"
 
 
+def _poly_fill_price(res: Dict):
+    """Average Poly fill price ($) from the order response = USDC spent / shares
+    received (makingAmount / takingAmount). None if not filled."""
+    resp = (res or {}).get("response") or {}
+    try:
+        making = float(resp.get("makingAmount") or 0)   # USDC given
+        taking = float(resp.get("takingAmount") or 0)   # shares received
+        return (making / taking) if taking else None
+    except (TypeError, ValueError, ZeroDivisionError):
+        return None
+
+
+def _kalshi_fill_price(res: Dict):
+    """Average Kalshi fill price ($) from the order response = total fill cost /
+    contracts filled (taker_fill_cost_dollars [+maker] / fill_count_fp). None if
+    not filled. Read straight from the create response — no extra API call."""
+    order = ((res or {}).get("response") or {}).get("order") or {}
+    try:
+        cost = float(order.get("taker_fill_cost_dollars") or 0) \
+             + float(order.get("maker_fill_cost_dollars") or 0)
+        cnt  = float(order.get("fill_count_fp") or 0)
+        return (cost / cnt) if cnt else None
+    except (TypeError, ValueError, ZeroDivisionError):
+        return None
+
+
 class ArbExecutor:
     def __init__(self, poly_orders, kalshi_orders, dry_run: bool = True,
                  settlement=None) -> None:
@@ -1067,10 +1093,23 @@ class ArbExecutor:
 
         def mark(s): return "✓" if s in ("PLACED", "DRY-RUN") else "✗"
 
-        def detail(res):
-            # Append the actual error/response so a failure is diagnosable.
-            err = res.get("error") or res.get("response")
-            return f"  — {str(err)[:200]}" if err else ""
+        def err_detail(res):
+            # Only surface an ERROR (the fill price is shown separately below).
+            err = res.get("error")
+            return f"  — {str(err)[:160]}" if err else ""
+
+        # FOUND (the quoted ask when the setup fired) vs BOUGHT (the actual average
+        # fill price, read from each order response) → shows the slippage paid.
+        poly_leg   = opp.lead if opp.lead.platform == "poly" else opp.cover
+        kalshi_leg = opp.lead if opp.lead.platform == "kalshi" else opp.cover
+        poly_fill   = _poly_fill_price(poly_res)
+        kalshi_fill = _kalshi_fill_price(kalshi_res)
+
+        def px(leg, fill):
+            if fill is None:
+                return f"found {leg.ask:.3f}  →  bought  n/a"
+            return (f"found {leg.ask:.3f}  →  bought {fill:.3f}"
+                    f"  (slip {(fill - leg.ask) * 100:+.1f}¢)")
 
         # Symmetric mode labels both legs equally ("leg") instead of lead/cover.
         l_lbl, c_lbl = ("leg ", "leg ") if self.symmetric else ("lead ", "cover")
@@ -1080,13 +1119,15 @@ class ArbExecutor:
             f"    {l_lbl} = {opp.lead.platform}.{opp.lead.side} @ {opp.lead.ask:.2f}"
             f"   {c_lbl} = {opp.cover.platform}.{opp.cover.side} @ {opp.cover.ask:.2f}"
             f"   (net edge={net_edge*100:+.1f}¢/ct after fees)\n"
-            f"    poly:   {mark(poly_status)} {poly_status}{detail(poly_res)}\n"
-            f"    kalshi: {mark(kalshi_status)} {kalshi_status}{detail(kalshi_res)}\n"
-            f"    cost ≈ ${cost:.2f}  →  payout $1.00/ct if both windows agree"
+            f"    poly:   {mark(poly_status)} {poly_status:9} {px(poly_leg, poly_fill)}{err_detail(poly_res)}\n"
+            f"    kalshi: {mark(kalshi_status)} {kalshi_status:9} {px(kalshi_leg, kalshi_fill)}{err_detail(kalshi_res)}\n"
+            f"    cost ≈ ${cost:.2f} (at quoted)  →  payout $1.00/ct if both windows agree"
             + (f"\n    {box_note}" if box_note else "")
         )
+        pf = f"{poly_fill:.2f}" if poly_fill is not None else "—"
+        kf = f"{kalshi_fill:.2f}" if kalshi_fill is not None else "—"
         self.log_lines.insert(0, f"[ENTRY #{trade_id}] {coin} q{qty} "
-                                 f"poly={mark(poly_status)} kalshi={mark(kalshi_status)} "
+                                 f"poly={mark(poly_status)}@{pf} kalshi={mark(kalshi_status)}@{kf} "
                                  f"cost≈${cost:.2f}"
                                  + (f"  | {box_note}" if box_note else ""))
         self.log_lines = self.log_lines[:30]
