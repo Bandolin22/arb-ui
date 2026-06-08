@@ -1197,18 +1197,23 @@ class ArbExecutor:
             err = res.get("error")
             return f"  — {str(err)[:160]}" if err else ""
 
-        # FOUND (the quoted ask when the setup fired) vs BOUGHT (the actual average
-        # fill price, read from each order response) → shows the slippage paid.
+        # SENT (the LIMIT price actually put on each order = ask + slippage, what we
+        # were willing to pay) vs BOUGHT (the actual average fill price from the
+        # order response). Also shows the original quote for reference.
         poly_leg   = opp.lead if opp.lead.platform == "poly" else opp.cover
         kalshi_leg = opp.lead if opp.lead.platform == "kalshi" else opp.cover
         poly_fill   = _poly_fill_price(poly_res)
         kalshi_fill = _kalshi_fill_price(kalshi_res)
+        # The limit each order was SENT with — exactly what _place_leg uses.
+        poly_sent   = min(0.99, poly_leg.ask + self.slippage)
+        kslip       = self.kalshi_max_slip if self.kalshi_market else self.slippage
+        kalshi_sent = min(0.99, kalshi_leg.ask + kslip)
 
-        def px(leg, fill):
+        def px(leg, sent, fill):
             if fill is None:
-                return f"found {leg.ask:.3f}  →  bought  n/a"
-            return (f"found {leg.ask:.3f}  →  bought {fill:.3f}"
-                    f"  (slip {(fill - leg.ask) * 100:+.1f}¢)")
+                return f"sent ≤{sent:.3f}  →  bought  n/a   (quote {leg.ask:.3f})"
+            return (f"sent ≤{sent:.3f}  →  bought {fill:.3f}"
+                    f"   ({(sent - fill) * 100:.1f}¢ below limit; quote {leg.ask:.3f})")
 
         # Symmetric mode labels both legs equally ("leg") instead of lead/cover.
         l_lbl, c_lbl = ("leg ", "leg ") if self.symmetric else ("lead ", "cover")
@@ -1218,8 +1223,8 @@ class ArbExecutor:
             f"    {l_lbl} = {opp.lead.platform}.{opp.lead.side} @ {opp.lead.ask:.2f}"
             f"   {c_lbl} = {opp.cover.platform}.{opp.cover.side} @ {opp.cover.ask:.2f}"
             f"   (net edge={net_edge*100:+.1f}¢/ct after fees)\n"
-            f"    poly:   {mark(poly_status)} {poly_status:9} {px(poly_leg, poly_fill)}{err_detail(poly_res)}\n"
-            f"    kalshi: {mark(kalshi_status)} {kalshi_status:9} {px(kalshi_leg, kalshi_fill)}{err_detail(kalshi_res)}\n"
+            f"    poly:   {mark(poly_status)} {poly_status:9} {px(poly_leg, poly_sent, poly_fill)}{err_detail(poly_res)}\n"
+            f"    kalshi: {mark(kalshi_status)} {kalshi_status:9} {px(kalshi_leg, kalshi_sent, kalshi_fill)}{err_detail(kalshi_res)}\n"
             f"    cost ≈ ${cost:.2f} (at quoted)  →  payout $1.00/ct if both windows agree"
             + (f"\n    {box_note}" if box_note else "")
         )
