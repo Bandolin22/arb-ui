@@ -113,6 +113,13 @@ class ArbExecutor:
         self._box_force_ts: dict = {}   # window key → last hedge attempt
         self._hedge_locked: dict = {}   # window key → {"poly":n,"kalshi":n,"credited":n}
         self._box_opens: dict = {}      # window key → count of OPEN entries (cap churn)
+        # How the two legs are placed:
+        #   parallel     = fire both at once (default; most reliable at buying both)
+        #   kalshi_first = buy Kalshi, then Poly only if Kalshi filled
+        #   poly_first   = buy Poly, then Kalshi only if Poly filled
+        self.order_mode  = os.getenv("ARB_ORDER_MODE", "parallel").strip().lower()
+        if self.order_mode not in ("parallel", "kalshi_first", "poly_first"):
+            self.order_mode = "parallel"
         self.slippage    = float(os.getenv("ARB_SLIPPAGE", "0.04"))       # price = ask + this
         # Kalshi leg as a one-tap market-style order: a marketable limit priced
         # at ask + kalshi_max_slip that fills now and cancels any remainder
@@ -609,9 +616,66 @@ class ArbExecutor:
         return best
 
     # ------------------------------------------------------------------
+    def _place_parallel(self, poly_leg: Leg, kalshi_leg: Leg, qty: int):
+        """Fire BOTH legs at the SAME instant (separate threads → no inter-leg
+        price drift; most reliable at buying both). Returns
+        (poly_res, poly_shares, kalshi_res, kfilled)."""
+        results: dict = {}
+
+        def _fire(name, leg, q):
+            try:
+                results[name] = self._place_leg(leg, q)
+            except Exception as e:
+                results[name] = ({"status": f"ERROR ({e})", "filled": 0}, 0)
+
+        tp = threading.Thread(target=_fire, args=("poly", poly_leg, qty), daemon=True)
+        tk = threading.Thread(target=_fire, args=("kalshi", kalshi_leg, qty), daemon=True)
+        tp.start(); tk.start()
+        tp.join(timeout=20); tk.join(timeout=20)
+        poly_res, poly_shares = results.get("poly", ({"status": "ERROR (timeout)"}, 0.0))
+        kalshi_res, kfilled   = results.get("kalshi", ({"status": "ERROR (timeout)", "filled": 0}, 0))
+        return poly_res, poly_shares, kalshi_res, kfilled
+
+    def _place_kalshi_first(self, poly_leg: Leg, kalshi_leg: Leg, qty: int):
+        """Buy Kalshi first; buy Poly only if Kalshi filled, sized to the Kalshi
+        fill. Kalshi failure → Poly never placed (no orphan)."""
+        try:
+            kalshi_res, kfilled = self._place_leg(kalshi_leg, qty)
+        except Exception as e:
+            kalshi_res, kfilled = {"status": f"ERROR ({e})", "filled": 0}, 0
+        if kfilled < 1:
+            return ({"status": "SKIPPED (kalshi unfilled — Poly not placed)"}, 0.0,
+                    kalshi_res, 0)
+        try:
+            poly_res, poly_shares = self._place_leg(poly_leg, kfilled)
+        except Exception as e:
+            poly_res, poly_shares = {"status": f"ERROR ({e})"}, 0.0
+        return poly_res, poly_shares, kalshi_res, kfilled
+
+    def _place_poly_first(self, poly_leg: Leg, kalshi_leg: Leg, qty: int):
+        """Buy Poly first; buy Kalshi only if Poly filled, sized to the Poly fill.
+        Poly failure → Kalshi never placed (no orphan). NOTE: if Kalshi then fails,
+        the orphan is Poly, which can only be unwound after on-chain settlement
+        (background retry) — less safe than kalshi_first / parallel."""
+        try:
+            poly_res, poly_shares = self._place_leg(poly_leg, qty)
+        except Exception as e:
+            poly_res, poly_shares = {"status": f"ERROR ({e})"}, 0.0
+        pf = int(math.floor(poly_shares))
+        if pf < 1:
+            return (poly_res, 0.0,
+                    {"status": "SKIPPED (poly unfilled — Kalshi not placed)", "filled": 0}, 0)
+        try:
+            kalshi_res, kfilled = self._place_leg(kalshi_leg, pf)
+        except Exception as e:
+            kalshi_res, kfilled = {"status": f"ERROR ({e})", "filled": 0}, 0
+        return poly_res, poly_shares, kalshi_res, kfilled
+
+    # ------------------------------------------------------------------
     def execute(self, opp: Opportunity, poly: Dict, kalshi: Dict) -> Dict:
-        """Fire BOTH legs in parallel (same instant → no price drift), then keep
-        the matched pairs and UNWIND any orphan (sell it back) → never naked."""
+        """Place both legs per ARB_ORDER_MODE (parallel | kalshi_first | poly_first),
+        then keep the matched pairs, sweep any resting Kalshi order, and UNWIND any
+        orphan (sell it back) → never left holding a naked leg."""
         key = self._key(poly, kalshi)
 
         trade_id = uuid.uuid4().hex[:6]
@@ -691,28 +755,17 @@ class ArbExecutor:
         if self.box_mode:
             self._box_opens[key] = self._box_opens.get(key, 0) + 1
 
-        # PARALLEL — fire BOTH legs at the SAME instant. Waiting for one leg lets
-        # the other's price drift (in testing Kalshi took ~770ms → the sequential
-        # Poly leg then missed), so only firing together reliably buys both. Each
-        # leg runs in its own thread against its own client (independent → thread-
-        # safe). Reconcile after: keep matched pairs, unwind any orphan. A Kalshi
-        # orphan sells back instantly; a Poly orphan needs on-chain settlement, so
-        # its unwind retries in the background (see _unwind_naked_poly).
-        results: dict = {}
-
-        def _fire(name, leg, q):
-            try:
-                results[name] = self._place_leg(leg, q)
-            except Exception as e:
-                results[name] = ({"status": f"ERROR ({e})", "filled": 0}, 0)
-
-        tp = threading.Thread(target=_fire, args=("poly", poly_leg, qty), daemon=True)
-        tk = threading.Thread(target=_fire, args=("kalshi", kalshi_leg, qty), daemon=True)
-        tp.start(); tk.start()
-        tp.join(timeout=20); tk.join(timeout=20)
-
-        poly_res, poly_shares = results.get("poly", ({"status": "ERROR (timeout)"}, 0.0))
-        kalshi_res, kfilled   = results.get("kalshi", ({"status": "ERROR (timeout)", "filled": 0}, 0))
+        # Place BOTH legs per ARB_ORDER_MODE (parallel | kalshi_first | poly_first):
+        #   parallel     — fire together (no inter-leg drift; most reliable "buy both")
+        #   kalshi_first — buy Kalshi, then Poly only if Kalshi filled
+        #   poly_first   — buy Poly, then Kalshi only if Poly filled
+        # All three return the same tuple; the reconcile/unwind below is shared.
+        if self.order_mode == "kalshi_first":
+            poly_res, poly_shares, kalshi_res, kfilled = self._place_kalshi_first(poly_leg, kalshi_leg, qty)
+        elif self.order_mode == "poly_first":
+            poly_res, poly_shares, kalshi_res, kfilled = self._place_poly_first(poly_leg, kalshi_leg, qty)
+        else:
+            poly_res, poly_shares, kalshi_res, kfilled = self._place_parallel(poly_leg, kalshi_leg, qty)
         poly_status   = poly_res.get("status", "?")
         kalshi_status = kalshi_res.get("status", "?")
         poly_filled   = int(math.floor(poly_shares))
@@ -723,17 +776,19 @@ class ArbExecutor:
         pair_done = matched >= 1
         rec_qty   = matched if matched > 0 else qty
 
-        # If Kalshi DIDN'T fully fill, make SURE no Kalshi order is left RESTING on
-        # the book — otherwise it could fill later and re-create a naked Kalshi leg
-        # AFTER we've already sold the Poly side back. place_market_buy cancels its
-        # own remainder, but this backstop also covers a timed-out cancel or an
-        # order id lost to a request error (order placed but response not seen).
-        if kfilled < qty:
+        # Backstop: make SURE no Kalshi order is left RESTING on the book — it could
+        # fill later and re-create a naked leg after we've already sold the Poly
+        # side back. place_market_buy cancels its own remainder, but this also
+        # covers a timed-out cancel or an order id lost to a request error (order
+        # reached Kalshi but the response didn't). A market order never INTENDS to
+        # rest, so we always sweep — it only removes UNFILLED resting orders, never
+        # the leg that actually filled.
+        if self.kalshi_market:
             try:
                 ncx = self._kalshi.cancel_resting(kalshi_leg.ticker)
                 if ncx:
-                    self._log_event(f"[CANCEL-KALSHI {coin}] canceled {ncx} resting order(s) on "
-                                    f"{kalshi_leg.ticker} (Kalshi under-filled {kfilled}/{qty})")
+                    self._log_event(f"[CANCEL-KALSHI {coin}] swept {ncx} resting order(s) on "
+                                    f"{kalshi_leg.ticker}")
             except Exception:
                 pass
 
