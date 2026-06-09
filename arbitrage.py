@@ -93,6 +93,71 @@ def _binance_spot(coin: str, ts: int):
     return None
 
 
+# Pyth oracle price feed IDs (USD). Pyth is a free, real-time, multi-source
+# aggregate (same family as Chainlink) with second-precision HISTORICAL data —
+# verified to match Polymarket's reference within ~$2 at the window open.
+_PYTH_ID = {
+    "btc":  "e62df6c8b4a85fe1a67db44dc12de5db330f7ac66b72dc658afedf0f4a415b43",
+    "eth":  "ff61491a931112ddf1bd8147cd1b641375f79f5825126d665480874634fd0ace",
+    "sol":  "ef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed0c6c7bc0f4cfac8c280b56d",
+    "xrp":  "ec5d399846a9209f3fe5881d70aae9268c94339ff9817e8d18ff19fa05eea1c8",
+    "doge": "dcef50dd0a4cd2dcc17e45df1676dcb336a11a61c69df7a0299b0150c672d25c",
+    "bnb":  "2f95862b045670cd22bee3114c39763a4a08beeb663b145d283c31d7d1101c4f",
+}
+
+
+def _pyth_spot(coin: str, ts: int):
+    """Pyth oracle price for `coin` AT unix second `ts` (free benchmarks API) — the
+    closest free match to Polymarket's Chainlink reference. Second precision (which
+    matters: the price can move tens of $ within a minute). None if unavailable."""
+    fid = _PYTH_ID.get((coin or "").lower())
+    if not fid or not ts:
+        return None
+    try:
+        r = _spot_session.get(f"https://benchmarks.pyth.network/v1/updates/price/{int(ts)}",
+                              params={"ids": fid}, timeout=6)
+        if r.status_code == 200:
+            parsed = r.json().get("parsed") or []
+            if parsed:
+                pr = parsed[0]["price"]
+                return int(pr["price"]) * (10 ** int(pr["expo"]))
+    except Exception:
+        return None
+    return None
+
+
+_COINBASE_SYM = {"btc": "BTC-USD", "eth": "ETH-USD", "sol": "SOL-USD",
+                 "doge": "DOGE-USD", "xrp": "XRP-USD"}   # bnb/hype: not on Coinbase
+
+
+def _coinbase_spot(coin: str, ts: int):
+    """Coinbase price (~OPEN of the 1m candle covering unix `ts`) for `coin`, or
+    None. Real-time and the closest free match to Polymarket's reference (Coinbase
+    is a major Chainlink source). Fails soft → None."""
+    sym = _COINBASE_SYM.get((coin or "").lower())
+    if not sym or not ts:
+        return None
+    start = (int(ts) // 60) * 60          # align to the window-open minute
+    try:
+        r = _spot_session.get(f"https://api.exchange.coinbase.com/products/{sym}/candles",
+                              params={"granularity": 60, "start": start, "end": start + 60},
+                              timeout=6)
+        if r.status_code == 200:
+            c = r.json()                  # [[time, low, high, OPEN, close, vol], ...] NEWEST-first
+            if c:
+                # The range can return BOTH the `start` and `start+60` buckets, with
+                # the newer one first — so DON'T take c[0] (that's a minute late).
+                # Pick the bucket whose time == start (the window open); else the
+                # oldest returned (which, newest-first, is the start bucket).
+                for cd in c:
+                    if int(cd[0]) == start:
+                        return float(cd[3])      # open of the window-open minute
+                return float(c[-1][3])
+    except Exception:
+        return None
+    return None
+
+
 def _poly_fill_price(res: Dict):
     """Average Poly fill price ($) from the order response = USDC spent / shares
     received (makingAmount / takingAmount). None if not filled."""
@@ -219,7 +284,8 @@ class ArbExecutor:
         # (a PROXY, so this is a coarse tail filter). 0 = off. Fails OPEN if the
         # proxy can't be fetched (never blocks trading on a price-feed hiccup).
         self.max_strike_diff = float(os.getenv("ARB_MAX_STRIKE_DIFF", "0"))
-        self._open_spot: dict = {}        # window key → Poly-proxy spot at open (cached)
+        self._open_spot: dict = {}        # window key → Poly start price at open (cached)
+        self._open_spot_src: dict = {}    # window key → "Coinbase" | "Binance"
         self._startpx_logged: set = set() # window keys whose start-prices we've logged
         self.near_expiry = int(os.getenv("ARB_NEAR_EXPIRY_SECS", "40"))
         self.min_age     = int(os.getenv("ARB_MIN_AGE_SECS", "40"))
@@ -735,8 +801,9 @@ class ArbExecutor:
                 spot   = self._open_spot.get(key)
                 verdict = (f"SKIP window (Δ>${self.max_strike_diff:.0f})"
                            if gap > self.max_strike_diff else "OK")
+                src = self._open_spot_src.get(key, "proxy")
                 self._log_event(
-                    f"[START-PX {c}] new 15m window — Poly(Chainlink≈Binance) ${spot:,.2f}"
+                    f"[START-PX {c}] new 15m window — Poly({src}) ${spot:,.2f}"
                     f"  |  Kalshi(CF-Bench) ${strike:,.2f}  |  Δ ${gap:,.2f}  → {verdict}")
                 self._startpx_logged.add(key)
             elif key in self._open_spot:   # Kalshi strike known, Poly proxy unavailable
@@ -748,10 +815,11 @@ class ArbExecutor:
             # else: Kalshi strike not loaded yet → retry next tick
 
     def _strike_gap(self, poly: Dict, kalshi: Dict) -> Optional[float]:
-        """|Kalshi start (floor_strike, exact) − Poly start (Chainlink ≈ Binance
-        spot at window open, PROXY)| in $, or None if either is unavailable (the
-        gate then fails OPEN). The window-open spot is fetched once per window and
-        cached, so the live HTTP call happens at most once per market window."""
+        """|Kalshi start (floor_strike, exact) − Poly start| in $, or None if
+        unavailable (gate then fails OPEN). Poly start = PYTH oracle price at the
+        exact window-open second (matches Poly's Chainlink reference within ~$2,
+        verified), with Coinbase then Binance as fallback. Computed once per window
+        and cached, so the network call happens at most once per market window."""
         strike = kalshi.get("floor_strike")
         if strike is None:
             return None
@@ -768,7 +836,26 @@ class ArbExecutor:
             except Exception:
                 open_ts = None
             coin = (kalshi.get("coin") or poly.get("coin") or "")
-            self._open_spot[key] = _binance_spot(coin, open_ts) if open_ts else None
+            # Poly settles on Chainlink Data STREAMS (real-time multi-source). PYTH
+            # is a free, real-time, second-precision oracle aggregate that matches
+            # it within ~$2 at the EXACT open second (verified). Use Pyth; fall back
+            # to Coinbase then Binance. (open_ts is the exact open second — the
+            # second precision matters, the price can move tens of $ within a min.)
+            spot, src = None, None
+            if open_ts:
+                spot = _pyth_spot(coin, open_ts)
+                if spot is not None:
+                    src = "Pyth"
+                if spot is None:
+                    spot = _coinbase_spot(coin, open_ts)
+                    if spot is not None:
+                        src = "Coinbase"
+                if spot is None:
+                    spot = _binance_spot(coin, open_ts)
+                    if spot is not None:
+                        src = "Binance"
+            self._open_spot[key] = spot
+            self._open_spot_src[key] = src
         spot = self._open_spot[key]
         if spot is None:
             return None

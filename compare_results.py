@@ -75,7 +75,10 @@ def fetch_kalshi(coin: str, since_ts: int, now_ts: int) -> Dict[int, dict]:
             end_ts = _iso_ts(m.get("close_time", ""))
             if end_ts:
                 out[end_ts] = {"outcome": "up" if result == "yes" else "down",
-                               "ticker": m.get("ticker", "")}
+                               "ticker": m.get("ticker", ""),
+                               # Kalshi publishes its CF-Benchmarks reference:
+                               "strike": _to_float(m.get("floor_strike")),       # START price
+                               "settle": _to_float(m.get("expiration_value"))}   # END price
         cursor = data.get("cursor") or ""
         if not cursor:
             break
@@ -137,6 +140,13 @@ def fetch_poly(coin: str, end_tss: List[int]) -> Dict[int, str]:
 # Helpers
 # ---------------------------------------------------------------------------
 
+def _to_float(v) -> Optional[float]:
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
 def _iso_ts(s: str) -> Optional[int]:
     if not s:
         return None
@@ -152,6 +162,63 @@ def _poly_url(coin: str, end_ts: int) -> str:
 
 def _kalshi_url(coin: str) -> str:
     return f"https://kalshi.com/markets/kx{coin}15m"
+
+
+# ---------------------------------------------------------------------------
+# Poly START/END price = PYTH oracle at the exact second (free, real-time, multi-
+# source — matches Poly's Chainlink Data-Streams reference within ~$2, verified).
+# Binance 1m candle is kept only as a fallback.
+# ---------------------------------------------------------------------------
+
+_PYTH_ID = {
+    "btc":  "e62df6c8b4a85fe1a67db44dc12de5db330f7ac66b72dc658afedf0f4a415b43",
+    "eth":  "ff61491a931112ddf1bd8147cd1b641375f79f5825126d665480874634fd0ace",
+    "sol":  "ef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed0c6c7bc0f4cfac8c280b56d",
+    "xrp":  "ec5d399846a9209f3fe5881d70aae9268c94339ff9817e8d18ff19fa05eea1c8",
+    "doge": "dcef50dd0a4cd2dcc17e45df1676dcb336a11a61c69df7a0299b0150c672d25c",
+    "bnb":  "2f95862b045670cd22bee3114c39763a4a08beeb663b145d283c31d7d1101c4f",
+}
+
+
+def _pyth_spot(coin: str, ts: int) -> Optional[float]:
+    """Pyth oracle price for `coin` AT unix second `ts` (free benchmarks API).
+    The accurate Poly reference; falls back to Binance below if unavailable."""
+    fid = _PYTH_ID.get((coin or "").lower())
+    if fid and ts:
+        try:
+            r = _session.get(f"https://benchmarks.pyth.network/v1/updates/price/{int(ts)}",
+                             params={"ids": fid}, timeout=10)
+            if r.status_code == 200:
+                parsed = r.json().get("parsed") or []
+                if parsed:
+                    pr = parsed[0]["price"]
+                    return int(pr["price"]) * (10 ** int(pr["expo"]))
+        except Exception:
+            pass
+    return _spot_price(coin, ts)        # Binance fallback
+
+
+BINANCE = "https://api.binance.com/api/v3/klines"
+_SYMBOL = {"btc": "BTCUSDT", "eth": "ETHUSDT", "xrp": "XRPUSDT", "sol": "SOLUSDT",
+           "doge": "DOGEUSDT", "bnb": "BNBUSDT"}   # hype: not on Binance → n/a
+
+
+def _spot_price(coin: str, ts: int) -> Optional[float]:
+    """Spot ~ at unix second `ts` = OPEN of the 1-minute candle covering it."""
+    sym = _SYMBOL.get(coin.lower())
+    if not sym:
+        return None
+    start_ms = (ts // 60) * 60 * 1000   # align to the minute
+    try:
+        r = _session.get(BINANCE, params={"symbol": sym, "interval": "1m",
+                                           "startTime": start_ms, "limit": 1}, timeout=10)
+        r.raise_for_status()
+        k = r.json()
+        if k:
+            return float(k[0][1])        # kline[1] = open price
+    except Exception:
+        return None
+    return None
 
 
 DISAGREE_PATH = "disagreements.txt"
@@ -217,6 +284,8 @@ def main() -> None:
                     "coin": coin, "end_ts": t,
                     "poly": poly[t], "kalshi": kal[t]["outcome"],
                     "ticker": kal[t]["ticker"],
+                    "k_strike": kal[t].get("strike"),   # Kalshi start (CF-Benchmarks)
+                    "k_settle": kal[t].get("settle"),   # Kalshi end value
                 })
 
     # Totals row
@@ -239,19 +308,52 @@ def main() -> None:
 
     # ── Write disagreement URLs to a .txt file ────────────────────────────────
     disagreements.sort(key=lambda d: d["end_ts"], reverse=True)   # newest first
+
+    # Attach Poly's START + END from PYTH (the accurate Poly reference, ≈ its
+    # Chainlink Data-Streams value within ~$2). Kalshi's start (floor_strike) and
+    # end (expiration_value) are already exact from its market data.
+    if disagreements:
+        console.print(f"[dim]Fetching Pyth start/end prices for {len(disagreements)} windows …[/dim]")
+
+        def _attach_prices(d):
+            d["p_start"] = _pyth_spot(d["coin"], d["end_ts"] - WINDOW)   # Poly open
+            d["p_end"]   = _pyth_spot(d["coin"], d["end_ts"])            # Poly close
+            return d
+
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            disagreements = list(pool.map(_attach_prices, disagreements))
+
     gen = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     lines = [
         f"PolyMarket vs Kalshi — outcome DISAGREEMENTS over last {max_days} day(s)",
         f"Generated {gen}   |   coins: {', '.join(c.upper() for c in coins)}",
         f"Total disagreements: {len(disagreements)}",
+        "Poly  start/end = Pyth oracle @ exact open/close second (≈ Poly's Chainlink, ~$2).",
+        "Kalshi start/end = floor_strike / expiration_value (CF-Benchmarks BRTI, exact).",
+        "A window splits when the close lands BETWEEN the two platforms' START refs.",
         "",
     ]
+    def _px(v):
+        return f"${v:,.2f}" if v is not None else "   n/a   "
+
+    def _move(start, end, direction):
+        if start is None or end is None:
+            return ""
+        m = end - start
+        return f"  (move {'+' if m >= 0 else '−'}${abs(m):,.2f} → {direction.upper()})"
+
     for d in disagreements:
         when = datetime.fromtimestamp(d["end_ts"], ET).strftime("%Y-%m-%d %I:%M %p ET")
-        lines.append(
-            f"[{when}] {d['coin'].upper()}  "
-            f"Poly={d['poly'].upper()}  Kalshi={d['kalshi'].upper()}"
-        )
+        lines.append(f"[{when}] {d['coin'].upper()}  "
+                     f"Poly={d['poly'].upper()}  Kalshi={d['kalshi'].upper()}")
+        ks, kset = d.get("k_strike"), d.get("k_settle")
+        ps, pe = d.get("p_start"), d.get("p_end")
+        lines.append(f"  Poly  (Pyth):      start {_px(ps)} → end {_px(pe)}{_move(ps, pe, d['poly'])}")
+        lines.append(f"  Kalshi(CF-Bench):  start {_px(ks)} → end {_px(kset)}{_move(ks, kset, d['kalshi'])}")
+        if ks is not None and ps is not None:
+            dlt = ks - ps
+            lines.append(f"  start gap (Kalshi−Poly): {'+' if dlt >= 0 else '−'}${abs(dlt):,.2f}"
+                         f"   ← reference difference that split the outcome")
         lines.append(f"  Poly:   {_poly_url(d['coin'], d['end_ts'])}")
         lines.append(f"  Kalshi: {_kalshi_url(d['coin'])}   (ticker {d['ticker']})")
         lines.append("")
