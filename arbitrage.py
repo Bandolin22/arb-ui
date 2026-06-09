@@ -480,9 +480,9 @@ class ArbExecutor:
         if not self.dry_run:
             self._refresh_balances()
 
-        # POLY FIRST — ALWAYS. Kalshi is bought only AFTER Poly and never beyond
-        # the Poly we've actually secured, so a failed/unfillable Poly completing
-        # leg can NEVER leave a naked Kalshi position. (Mirrors execute().)
+        # Completing legs are placed per ARB_ORDER_MODE (same as execute()): the
+        # SECOND leg is capped to the FIRST leg's fill so they stay matched, and a
+        # failed first leg means the second is never placed (no naked completion).
         placed = []
 
         def _place_hedge_leg(platform, leg, qty):
@@ -516,26 +516,43 @@ class ArbExecutor:
                 self._bal_ts = 0.0
                 placed.append((platform, leg, f, res))
 
-        # No predictive book-gate (the ORDER is the test, like execute()). Kalshi-
-        # first ordering below guarantees no Poly is bought unless Kalshi fills.
-        # 1) KALSHI completing leg FIRST — same rule: no Poly unless Kalshi fills.
-        if kalshi_need > 0:
-            _place_hedge_leg("kalshi", kalshi_leg, kalshi_need)
-        # 2) Poly only up to the Kalshi now secured — never get ahead of Kalshi,
-        #    so an unfilled Kalshi leg means ZERO Poly bought (no naked Poly
-        #    completion). Poly is never purchased speculatively.
-        if poly_need > 0:
-            pqty = min(poly_need, locked["kalshi"] - locked["poly"])
-            _place_hedge_leg("poly", poly_leg, pqty)
+        # Place per ARB_ORDER_MODE. The SECOND leg is capped to what the FIRST leg
+        # actually secured (locked diff) so the two never get out of step; a failed
+        # first leg → second never placed. (No predictive book-gate — the order is
+        # the test, like execute().)
+        if self.order_mode == "poly_first":
+            # POLY FIRST: Poly, then Kalshi only up to the Poly secured.
+            if poly_need > 0:
+                _place_hedge_leg("poly", poly_leg, poly_need)
+            if kalshi_need > 0:
+                _place_hedge_leg("kalshi", kalshi_leg,
+                                 min(kalshi_need, locked["poly"] - locked["kalshi"]))
+        else:
+            # KALSHI FIRST (kalshi_first / parallel): Kalshi, then Poly up to Kalshi.
+            if kalshi_need > 0:
+                _place_hedge_leg("kalshi", kalshi_leg, kalshi_need)
+            if poly_need > 0:
+                _place_hedge_leg("poly", poly_leg,
+                                 min(poly_need, locked["kalshi"] - locked["poly"]))
 
-        # Poly can never exceed Kalshi here, so no Poly unwind is needed. Any
-        # leftover is unmatched KALSHI (rare — Poly is the reliable taker); flag it.
+        # Unwind whichever side over-locked vs the other (only one can). Kalshi
+        # excess sells back instantly; Poly excess in the background (settlement).
         excess_k = locked["kalshi"] - locked["poly"]
+        excess_p = locked["poly"] - locked["kalshi"]
         if excess_k > 0:
             sold = self._unwind_naked_kalshi(coin, kalshi_leg, excess_k,
                                              locked["poly"], locked["kalshi"])
             if sold > 0:
                 locked["kalshi"] -= sold      # rebalance: those contracts are gone
+        elif excess_p > 0:
+            poly_buy_res = next((r for p, _l, _f, r in placed if p == "poly"), {})
+            self._unwind_naked_poly(coin, poly_leg, excess_p,
+                                    locked["poly"], locked["kalshi"], buy_res=poly_buy_res)
+            # Rebalance (mirror the Kalshi case): the background unwind flattens
+            # this excess Poly, so drop it from `locked` now — otherwise a LATER
+            # _hedge_box cycle in the same window would see stale Poly, over-credit
+            # the box, and over-buy Kalshi to match Poly that's already gone.
+            locked["poly"] -= excess_p
 
         if not placed:
             return
@@ -822,14 +839,18 @@ class ArbExecutor:
         pair_done = matched >= 1
         rec_qty   = matched if matched > 0 else qty
 
-        # Backstop: make SURE no Kalshi order is left RESTING on the book — it could
-        # fill later and re-create a naked leg after we've already sold the Poly
-        # side back. place_market_buy cancels its own remainder, but this also
-        # covers a timed-out cancel or an order id lost to a request error (order
-        # reached Kalshi but the response didn't). A market order never INTENDS to
-        # rest, so we always sweep — it only removes UNFILLED resting orders, never
-        # the leg that actually filled.
-        if self.kalshi_market:
+        # Backstop (UNWIND MODE ONLY): make SURE no Kalshi order is left RESTING on
+        # the book — it could fill later and re-create a naked leg after we've
+        # already sold the filled side back. Covers a timed-out remainder-cancel or
+        # an order id lost to a request error. In NON-unwind mode we deliberately
+        # do NOT cancel: the filled leg is kept, and the unfilled order is left
+        # resting so it can still fill later and complete the pair.
+        # Only sweep when Kalshi did NOT cleanly fully fill (status != PLACED) — a
+        # full fill leaves nothing resting, so sweeping every trade just burns API
+        # calls (429 risk). This still covers every risky case: a partial/unfilled
+        # order, OR an order id lost to a request error (status ERROR), both of
+        # which are ≠ PLACED.
+        if self.kalshi_market and self.unwind_naked and kalshi_status != "PLACED":
             try:
                 ncx = self._kalshi.cancel_resting(kalshi_leg.ticker)
                 if ncx:
@@ -1138,6 +1159,9 @@ class ArbExecutor:
                     ticker=leg.ticker, side=leg.side, count=qty,
                     max_price_cents=int(round(cap * 100)), label=f"{leg.role}",
                     book_ask_cents=kalshi_book_ask,
+                    # Unwind mode → cancel the unfilled remainder ("both or neither").
+                    # Non-unwind mode → leave it resting so it can still complete.
+                    cancel_remainder=self.unwind_naked,
                 )
             else:
                 res = self._kalshi.place_limit_buy(

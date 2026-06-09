@@ -201,6 +201,7 @@ class KalshiOrderClient:
         max_price_cents: int,   # hard ceiling — never pay more than this/contract
         label: str = "",
         book_ask_cents: Optional[int] = None,  # caller-supplied live ask (WS gate)
+        cancel_remainder: bool = True,         # False = leave the unfilled part RESTING
     ) -> Dict:
         """One-tap market-style BUY: a marketable LIMIT at the FULL ceiling
         (max_price_cents = ask + ARB_KALSHI_MAX_SLIP).
@@ -248,7 +249,16 @@ class KalshiOrderClient:
             try:
                 r = self._session.post(f"{KALSHI_BASE}/portfolio/orders", json=body, timeout=8)
             except requests.RequestException as e:
-                print(f"{tag} ERROR: {e}")
+                # TIMEOUT / network error — the order MAY have reached Kalshi and
+                # could fill seconds later. DON'T assume it failed: that makes the
+                # bot re-order next tick → DOUBLE position when the slow one lands.
+                # Reconcile by our client_order_id; only report FAILED if it's truly
+                # absent after a few seconds.
+                rec = self._recover_timed_out_order(
+                    ticker, body["client_order_id"], count, cancel_remainder, tag)
+                if rec is not None:
+                    return rec
+                print(f"{tag} ERROR (timeout; order not found on reconcile): {e}")
                 return {"status": "FAILED", "filled": 0, "error": str(e)}
             if r.status_code == 429 and attempt < KALSHI_429_RETRIES:
                 wait = 0.4 * (attempt + 1)
@@ -265,15 +275,63 @@ class KalshiOrderClient:
             if filled >= count:
                 print(f"{tag} FILLED {filled}/{count} {side.upper()} @ ≤{price}¢ → {oid}")
                 return {"status": "PLACED", "filled": filled, "order_id": oid, "response": data}
-            # Not all of it was available at/under the ceiling — cancel any
-            # remainder so it can't rest and fill later at a bad time.
-            if oid:
+            # Not all of it was available at/under the ceiling. By default cancel the
+            # remainder so it can't rest and fill later at a bad time (unwind mode —
+            # "both or neither"). When cancel_remainder=False (non-unwind mode) we
+            # LEAVE it resting so it can still fill later and complete the pair.
+            if oid and cancel_remainder:
                 self.cancel_order(oid)
-            print(f"{tag} ONLY {filled}/{count} FILLED @ ≤{price}¢ — remainder canceled → {oid}")
-            return {"status": "PARTIAL" if filled > 0 else "UNFILLED",
-                    "filled": filled, "order_id": oid, "response": data}
+                note = "remainder canceled"
+            else:
+                note = "remainder LEFT RESTING" if oid else "no remainder"
+            print(f"{tag} ONLY {filled}/{count} FILLED @ ≤{price}¢ — {note} → {oid}")
+            if filled > 0:
+                status = "PARTIAL"
+            else:
+                status = "RESTING" if (oid and not cancel_remainder) else "UNFILLED"
+            return {"status": status, "filled": filled, "order_id": oid, "response": data}
         print(f"{tag} REJECTED {r.status_code}: {r.text[:160]}")
         return {"status": "REJECTED", "filled": 0, "code": r.status_code, "error": r.text[:200]}
+
+    # ------------------------------------------------------------------
+    def _find_order_by_client_id(self, ticker: str, client_order_id: str) -> Optional[Dict]:
+        """Find an order WE placed, matched by our client_order_id (across all
+        statuses), or None. Used to recover from a timed-out POST."""
+        try:
+            r = self._session.get(f"{KALSHI_BASE}/portfolio/orders",
+                                  params={"ticker": ticker, "limit": 100}, timeout=10)
+            orders = r.json().get("orders", []) if r.status_code == 200 else []
+        except requests.RequestException:
+            return None
+        for o in orders:
+            if o.get("client_order_id") == client_order_id:
+                return o
+        return None
+
+    def _recover_timed_out_order(self, ticker: str, client_order_id: str, count: int,
+                                 cancel_remainder: bool, tag: str) -> Optional[Dict]:
+        """After a timed-out POST, poll Kalshi (by our client_order_id) for a few
+        seconds to learn whether the order ACTUALLY landed — so the bot doesn't
+        re-order and double up. Returns a normal result dict if found, else None
+        (treated as truly-not-placed)."""
+        for _ in range(5):                      # ~5s reconcile window
+            time.sleep(1.0)
+            o = self._find_order_by_client_id(ticker, client_order_id)
+            if o is None:
+                continue
+            oid = o.get("order_id")
+            filled = _filled_from_order(o, count)
+            if filled >= count:
+                print(f"{tag} RECOVERED: timed-out order DID land — FILLED {filled}/{count} → {oid}")
+                return {"status": "PLACED", "filled": filled, "order_id": oid,
+                        "response": {"order": o}}
+            # Landed but resting/partial — handle the remainder per mode.
+            if oid and cancel_remainder:
+                self.cancel_order(oid)
+            print(f"{tag} RECOVERED: timed-out order landed, {filled}/{count} (resting) → {oid}")
+            status = "PARTIAL" if filled > 0 else ("RESTING" if (oid and not cancel_remainder) else "UNFILLED")
+            return {"status": status, "filled": filled, "order_id": oid, "response": {"order": o}}
+        return None
 
     # ------------------------------------------------------------------
     def place_market_sell(self, ticker: str, side: str, count: int,
