@@ -37,6 +37,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional
 from zoneinfo import ZoneInfo
 
+import requests
 import clock
 from arb_calculator import TAKER_RATE          # 0.07 — reference fee model
 from kalshi_orders import estimate_fee_cents
@@ -64,6 +65,32 @@ class Opportunity:
     lead: Leg = None
     cover: Leg = None
     direction: str = ""               # "PY_KN" (PolyYES+KalshiNO) | "PN_KY"
+
+
+_BINANCE = "https://api.binance.com/api/v3/klines"
+_BINANCE_SYM = {"btc": "BTCUSDT", "eth": "ETHUSDT", "xrp": "XRPUSDT", "sol": "SOLUSDT",
+                "doge": "DOGEUSDT", "bnb": "BNBUSDT"}   # hype: not on Binance
+_spot_session = requests.Session()
+
+
+def _binance_spot(coin: str, ts: int):
+    """Spot price (~OPEN of the 1m candle covering unix `ts`) for `coin`, or None.
+    Used as a PROXY for Polymarket's Chainlink reference at the window open
+    (Poly doesn't publish its number). Fails soft → None."""
+    sym = _BINANCE_SYM.get((coin or "").lower())
+    if not sym or not ts:
+        return None
+    start_ms = (int(ts) // 60) * 60 * 1000
+    try:
+        r = _spot_session.get(_BINANCE, params={"symbol": sym, "interval": "1m",
+                                                "startTime": start_ms, "limit": 1}, timeout=5)
+        if r.status_code == 200:
+            k = r.json()
+            if k:
+                return float(k[0][1])
+    except Exception:
+        return None
+    return None
 
 
 def _poly_fill_price(res: Dict):
@@ -185,6 +212,14 @@ class ArbExecutor:
         self.max_orders  = int(os.getenv("ARB_MAX_ORDERS", "1"))          # per window
         self.avoid_min   = float(os.getenv("ARB_AVOID_MIN", "0.50"))      # high-fee band lo
         self.avoid_max   = float(os.getenv("ARB_AVOID_MAX", "0.75"))      # high-fee band hi
+        # Skip a trade when the two platforms' START reference prices diverge by
+        # more than this many $ (disagreement risk — the close can land between
+        # them → opposite outcomes). Kalshi start = its floor_strike (exact);
+        # Poly start = Chainlink (not published) ≈ Binance spot at the window open
+        # (a PROXY, so this is a coarse tail filter). 0 = off. Fails OPEN if the
+        # proxy can't be fetched (never blocks trading on a price-feed hiccup).
+        self.max_strike_diff = float(os.getenv("ARB_MAX_STRIKE_DIFF", "0"))
+        self._open_spot: dict = {}        # window key → Poly-proxy spot at open (cached)
         self.near_expiry = int(os.getenv("ARB_NEAR_EXPIRY_SECS", "40"))
         self.min_age     = int(os.getenv("ARB_MIN_AGE_SECS", "40"))
         # Liquidity / freshness guards — never trade a thin or stale market.
@@ -225,7 +260,7 @@ class ArbExecutor:
                            "stale", "near_expiry", "just_opened", "max_orders",
                            "box_full", "no_balance", "box_leg_costly", "box_agree",
                            "box_leg_tiny", "poly_min", "box_closing", "kalshi_thin",
-                           "box_costly", "kalshi_unfilled"}
+                           "box_costly", "kalshi_unfilled", "strike_diff"}
 
     def _reject(self, reason: str, detail: str = "") -> None:
         self.last_reject = f"{reason}" + (f" ({detail})" if detail else "")
@@ -291,6 +326,16 @@ class ArbExecutor:
         for leg in (yes_leg, no_leg):
             if self.avoid_min <= leg.ask <= self.avoid_max:
                 return self._reject("avoid_band", f"{leg.platform} {leg.ask*100:.0f}¢")
+
+        # Disagreement guard: skip when the two platforms' START reference prices
+        # diverge by more than ARB_MAX_STRIKE_DIFF $ — the close can land between
+        # them → opposite outcomes. (Kalshi strike exact; Poly via spot proxy.)
+        if self.max_strike_diff > 0:
+            gap = self._strike_gap(poly, kalshi)
+            if gap is not None and gap > self.max_strike_diff:
+                return self._reject("strike_diff",
+                                    f"start gap ${gap:.0f} > ${self.max_strike_diff:.0f} "
+                                    f"(Kalshi strike vs Poly spot proxy)")
 
         poly_vol = poly.get("volume") or 0
         if poly_vol < self.min_poly_vol:
@@ -665,6 +710,49 @@ class ArbExecutor:
         edge = round((gate_qty - cost) / gate_qty, 6) if gate_qty else 0.0
         return Opportunity(W=round(1.0 - edge, 6), edge=edge,
                            lead=lead, cover=cover, direction=direction)
+
+    def prewarm(self, pby: Dict, kby: Dict) -> None:
+        """Decide the strike-gap (and do its single Binance fetch) when ENTERING a
+        new market window — NOT in the order path. The per-order check in
+        evaluate() is then just a cached lookup, so order placement stays fast.
+        Called every tick by the monitor; the fetch happens at most once per window
+        per coin (result, including None, is cached in _open_spot)."""
+        if self.max_strike_diff <= 0:
+            return
+        for coin, poly in pby.items():
+            kalshi = kby.get(coin)
+            if poly and kalshi and self._key(poly, kalshi) not in self._open_spot:
+                try:
+                    self._strike_gap(poly, kalshi)   # warms the cache for this window
+                except Exception:
+                    pass
+
+    def _strike_gap(self, poly: Dict, kalshi: Dict) -> Optional[float]:
+        """|Kalshi start (floor_strike, exact) − Poly start (Chainlink ≈ Binance
+        spot at window open, PROXY)| in $, or None if either is unavailable (the
+        gate then fails OPEN). The window-open spot is fetched once per window and
+        cached, so the live HTTP call happens at most once per market window."""
+        strike = kalshi.get("floor_strike")
+        if strike is None:
+            return None
+        try:
+            strike = float(strike)
+        except (TypeError, ValueError):
+            return None
+        key = self._key(poly, kalshi)
+        if key not in self._open_spot:
+            try:
+                close_dt = datetime.fromisoformat(
+                    (kalshi.get("close_time", "") or "").replace("Z", "+00:00"))
+                open_ts = int(close_dt.timestamp()) - 900       # window opened 15m before close
+            except Exception:
+                open_ts = None
+            coin = (kalshi.get("coin") or poly.get("coin") or "")
+            self._open_spot[key] = _binance_spot(coin, open_ts) if open_ts else None
+        spot = self._open_spot[key]
+        if spot is None:
+            return None
+        return abs(strike - spot)
 
     def _secs_to_close(self, poly: Dict, kalshi: Dict) -> Optional[float]:
         """Seconds until the EARLIER of the two windows closes (None if unknown)."""

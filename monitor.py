@@ -577,9 +577,11 @@ def main() -> None:
                 if not rollover_pending:
                     pby = {m.get("coin"): m for m in poly_markets}
                     kby = {m.get("coin"): m for m in kalshi_markets}
-                    # Balance check ONCE per 15m-window rollover (not per order).
+                    # Balance check + strike-gap decision ONCE per 15m-window
+                    # rollover (not per order) — keeps the order path fast.
                     if executor is not None:
                         executor.refresh_balance_if_new_window(pby, kby)
+                        executor.prewarm(pby, kby)
                     for coin, tracker in trackers.items():
                         poly_m   = pby.get(coin)
                         kalshi_m = kby.get(coin)
