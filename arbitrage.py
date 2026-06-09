@@ -220,6 +220,7 @@ class ArbExecutor:
         # proxy can't be fetched (never blocks trading on a price-feed hiccup).
         self.max_strike_diff = float(os.getenv("ARB_MAX_STRIKE_DIFF", "0"))
         self._open_spot: dict = {}        # window key → Poly-proxy spot at open (cached)
+        self._startpx_logged: set = set() # window keys whose start-prices we've logged
         self.near_expiry = int(os.getenv("ARB_NEAR_EXPIRY_SECS", "40"))
         self.min_age     = int(os.getenv("ARB_MIN_AGE_SECS", "40"))
         # Liquidity / freshness guards — never trade a thin or stale market.
@@ -712,20 +713,39 @@ class ArbExecutor:
                            lead=lead, cover=cover, direction=direction)
 
     def prewarm(self, pby: Dict, kby: Dict) -> None:
-        """Decide the strike-gap (and do its single Binance fetch) when ENTERING a
-        new market window — NOT in the order path. The per-order check in
-        evaluate() is then just a cached lookup, so order placement stays fast.
-        Called every tick by the monitor; the fetch happens at most once per window
-        per coin (result, including None, is cached in _open_spot)."""
+        """On ENTERING a new market window, fetch each platform's BTC START price
+        and LOG it (like the balance line), ONCE per window per coin. Done here —
+        not in the order path — so evaluate()'s gate stays a fast cached lookup.
+        Called every tick by the monitor; the Binance fetch happens at most once
+        per window per coin (cached in _open_spot)."""
         if self.max_strike_diff <= 0:
             return
         for coin, poly in pby.items():
             kalshi = kby.get(coin)
-            if poly and kalshi and self._key(poly, kalshi) not in self._open_spot:
-                try:
-                    self._strike_gap(poly, kalshi)   # warms the cache for this window
-                except Exception:
-                    pass
+            if not (poly and kalshi) or self._key(poly, kalshi) in self._startpx_logged:
+                continue
+            key = self._key(poly, kalshi)
+            try:
+                gap = self._strike_gap(poly, kalshi)   # fetch + cache Poly-proxy spot
+            except Exception:
+                continue
+            c = (coin or "?").upper()
+            if gap is not None:        # both start prices available
+                strike = float(kalshi.get("floor_strike"))
+                spot   = self._open_spot.get(key)
+                verdict = (f"SKIP window (Δ>${self.max_strike_diff:.0f})"
+                           if gap > self.max_strike_diff else "OK")
+                self._log_event(
+                    f"[START-PX {c}] new 15m window — Poly(Chainlink≈Binance) ${spot:,.2f}"
+                    f"  |  Kalshi(CF-Bench) ${strike:,.2f}  |  Δ ${gap:,.2f}  → {verdict}")
+                self._startpx_logged.add(key)
+            elif key in self._open_spot:   # Kalshi strike known, Poly proxy unavailable
+                ks = kalshi.get("floor_strike")
+                self._log_event(
+                    f"[START-PX {c}] new 15m window — Kalshi(CF-Bench) "
+                    f"${float(ks):,.2f}  |  Poly proxy n/a — disagreement gate fail-open")
+                self._startpx_logged.add(key)
+            # else: Kalshi strike not loaded yet → retry next tick
 
     def _strike_gap(self, poly: Dict, kalshi: Dict) -> Optional[float]:
         """|Kalshi start (floor_strike, exact) − Poly start (Chainlink ≈ Binance
