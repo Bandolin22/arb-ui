@@ -40,7 +40,11 @@ logging.basicConfig(
 )
 from settlement import SettlementTracker
 
-load_dotenv()
+# override=True so the .env is AUTHORITATIVE — otherwise a stale OS-level env var
+# (systemd Environment=, a shell export, Docker -e) silently shadows the .env and
+# the bot runs old values (e.g. .env says ARB_SLIPPAGE=0.06 but a leftover
+# ARB_SLIPPAGE=0.01 in the environment wins).
+load_dotenv(override=True)
 
 console      = Console()
 ET           = ZoneInfo("America/New_York")
