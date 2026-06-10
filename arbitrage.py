@@ -228,6 +228,17 @@ class ArbExecutor:
         # completed (caps directional risk while waiting for the gap to reverse).
         self.box_max_open = int(os.getenv("ARB_BOX_MAX_OPEN", str(self.contracts)))
         self._box: dict = {}   # window key → {"PY_KN": contracts, "PN_KY": contracts}
+        # Live-BTC-position box scaler: a split is only possible if the close lands
+        # in the [Poly_start, Kalshi_start] band. Once live BTC (Pyth, real-time)
+        # has moved DECISIVELY outside that band (by ≥ SAFE_MARGIN $) and we're in
+        # the final SAFE_SECS, the disagreement risk for this window is ~0 → raise
+        # the one-sided cap to MAX_OPEN_SAFE so we can pile on safely. (The static
+        # start-gap barely predicts splits; the live position does — verified.)
+        self.box_safe_margin   = float(os.getenv("ARB_BOX_SAFE_MARGIN", "0"))   # 0 = off
+        self.box_safe_secs     = float(os.getenv("ARB_BOX_SAFE_SECS", "300"))
+        self.box_max_open_safe = int(os.getenv("ARB_BOX_MAX_OPEN_SAFE", str(self.box_max_open)))
+        self._live_px: dict = {}        # coin → (price, fetched_ts) — short-TTL cache
+        self._safe_logged: set = set()  # window keys already logged as "safe boost"
         # Defensive box hedging: if a box is still one-sided this many seconds
         # before the window's end, buy the missing opposite legs. Done EARLY
         # (default 150s, not the last minute) because the final ~60s of a 15m
@@ -260,7 +271,17 @@ class ArbExecutor:
         self.order_mode  = os.getenv("ARB_ORDER_MODE", "parallel").strip().lower()
         if self.order_mode not in ("parallel", "kalshi_first", "poly_first"):
             self.order_mode = "parallel"
-        self.slippage    = float(os.getenv("ARB_SLIPPAGE", "0.04"))       # price = ask + this
+        self.slippage    = float(os.getenv("ARB_SLIPPAGE", "0.06"))       # price = ask + this
+        # Dynamic slippage: widen ARB_SLIPPAGE by GAP_K per $ of the Poly/Kalshi
+        # START-price gap (a wider start gap = more divergence/volatility, so cross
+        # the book harder to make sure BOTH legs fill → full hedge, no naked leg),
+        # capped at ARB_SLIPPAGE_MAX. GAP_K=0 → fixed slippage (unchanged behavior).
+        self.slip_gap_k   = float(os.getenv("ARB_SLIPPAGE_GAP_K", "0"))
+        # Clamp the cap to ≥ base so scaling can only ever WIDEN, never shrink below
+        # ARB_SLIPPAGE (a mis-set MAX < base would otherwise cut the base slippage).
+        self.slip_max     = max(self.slippage, float(os.getenv("ARB_SLIPPAGE_MAX", "0.12")))
+        self._active_slip = self.slippage   # effective slippage for the trade in flight
+        self._slip_logged: set = set()
         # Kalshi leg as a one-tap market-style order: a marketable limit priced
         # at ask + kalshi_max_slip that fills now and cancels any remainder
         # (never rests → no naked leg). 0 = old marketable limit (can rest).
@@ -428,12 +449,13 @@ class ArbExecutor:
             # ALWAYS allowed. net_exposed >= 0 → it OPENS / extends one-sided
             # exposure, which is what we throttle to stop last-minutes churn.
             if net_exposed >= 0:
-                if net_exposed >= self.box_max_open:
-                    return self._reject("box_full", f"{direction} exposed {net_exposed}")
+                secs = self._secs_to_close(poly, kalshi)
+                cap = self._box_cap(key, poly, kalshi, secs)   # live-BTC scaler
+                if net_exposed >= cap:
+                    return self._reject("box_full", f"{direction} exposed {net_exposed}/{cap}")
                 # Once inside the completion/hedge window, only FINISH existing
                 # boxes — don't open new one-sided exposure (it just churns
                 # orders and drains balance near the close).
-                secs = self._secs_to_close(poly, kalshi)
                 if secs is not None and secs <= self.box_force_secs:
                     return self._reject("box_closing", f"{secs:.0f}s left — finishing only")
                 # Cap the NUMBER of opens per window — bounds total orders and
@@ -543,6 +565,7 @@ class ArbExecutor:
         if now - self._box_force_ts.get(key, 0) < 3.0:
             return
         self._box_force_ts[key] = now
+        self._active_slip = self._eff_slippage(poly, kalshi)   # gap-scaled for this hedge
 
         need   = abs(exposed)
         locked = self._hedge_locked.setdefault(key, {"poly": 0, "kalshi": 0, "credited": 0})
@@ -694,7 +717,7 @@ class ArbExecutor:
         one-off REST fetch only on cold start / reconnect, and allows the trade
         only if neither is available (test mocks). Returns
         (ok, available_qty, best_ask_cents, source, cap_cents)."""
-        kslip = self.kalshi_max_slip if self.kalshi_market else self.slippage
+        kslip = self.kalshi_max_slip if self.kalshi_market else self._active_slip
         kcap = max(1, min(99, int(round((kalshi_leg.ask + kslip) * 100))))
         book = kalshi.get("book")
         book_ts = kalshi.get("book_ts", 0)
@@ -712,14 +735,14 @@ class ArbExecutor:
         this leg) if not — it does NOT flip the global window-pause, which is owned
         solely by refresh_balance_if_new_window (per-window, not per-leg)."""
         if platform == "poly":
-            need_usd = max(POLY_MIN_USDC, qty * (leg.ask + self.slippage))
+            need_usd = max(POLY_MIN_USDC, qty * (leg.ask + self._active_slip))
             if self._bal_poly_usdc is not None and self._bal_poly_usdc < need_usd:
                 self._reject("no_balance", f"poly hedge ${self._bal_poly_usdc:.2f} < ${need_usd:.2f}")
                 return False
         else:
             # Reserve the worst-case spend: a market hedge can pay up to
             # ask + kalshi_max_slip; a limit pays at most ask + slippage.
-            slip = self.kalshi_max_slip if self.kalshi_market else self.slippage
+            slip = self.kalshi_max_slip if self.kalshi_market else self._active_slip
             pc = max(1, min(99, int(round((leg.ask + slip) * 100))))
             need_c = qty * pc + estimate_fee_cents(pc, qty)
             if self._bal_kalshi_cents is None or self._bal_kalshi_cents < need_c:
@@ -861,6 +884,89 @@ class ArbExecutor:
             return None
         return abs(strike - spot)
 
+    def _pyth_now(self, coin: str) -> Optional[float]:
+        """Live (real-time) Pyth price for `coin` via Hermes, cached ~2s to avoid
+        hammering it per tick. None if unavailable (returns last known on error)."""
+        fid = _PYTH_ID.get((coin or "").lower())
+        if not fid:
+            return None
+        px, ts = self._live_px.get(coin, (None, 0.0))
+        if px is not None and (time.time() - ts) < 2.0:
+            return px
+        try:
+            r = _spot_session.get("https://hermes.pyth.network/v2/updates/price/latest",
+                                  params={"ids[]": fid}, timeout=4)
+            if r.status_code == 200:
+                parsed = r.json().get("parsed") or []
+                if parsed:
+                    pr = parsed[0]["price"]
+                    px = int(pr["price"]) * (10 ** int(pr["expo"]))
+                    self._live_px[coin] = (px, time.time())
+                    return px
+        except Exception:
+            pass
+        return px        # last known (may be None)
+
+    def _box_cap(self, key, poly: Dict, kalshi: Dict, secs_left: Optional[float]) -> int:
+        """Effective one-sided cap for THIS window. A split is only possible if the
+        close lands in the [Poly_start, Kalshi_start] band; once live BTC has moved
+        decisively (≥ box_safe_margin $) outside that band in the final
+        box_safe_secs, the split risk is ~0 → raise the cap to box_max_open_safe.
+        Otherwise the base box_max_open."""
+        base = self.box_max_open
+        if self.box_safe_margin <= 0 or self.box_max_open_safe <= base:
+            return base                                    # feature off
+        if secs_left is None or secs_left > self.box_safe_secs:
+            return base                                    # too early — can still reverse
+        ps = self._open_spot.get(key)                      # Poly start (Pyth @ open)
+        if ps is None:
+            self._strike_gap(poly, kalshi)                 # populate the cache if gate is off
+            ps = self._open_spot.get(key)
+        ks = kalshi.get("floor_strike")
+        if ps is None or ks is None:
+            return base
+        try:
+            ks = float(ks)
+        except (TypeError, ValueError):
+            return base
+        coin = (kalshi.get("coin") or poly.get("coin") or "")
+        btc = self._pyth_now(coin)
+        if btc is None:
+            return base
+        lo, hi = (ps, ks) if ps <= ks else (ks, ps)        # the danger band
+        outside = (btc - hi) if btc > hi else ((lo - btc) if btc < lo else 0.0)
+        if outside >= self.box_safe_margin:                # decisively out → safe
+            if key not in self._safe_logged:
+                self._safe_logged.add(key)
+                self._log_event(
+                    f"[SAFE-BOOST {coin.upper()}] BTC ${btc:,.0f} is ${outside:,.0f} "
+                    f"outside band [${lo:,.0f}–${hi:,.0f}], {secs_left:.0f}s left "
+                    f"→ split risk ~0 → box cap {base}→{self.box_max_open_safe}")
+            return self.box_max_open_safe
+        return base
+
+    def _eff_slippage(self, poly: Dict, kalshi: Dict) -> float:
+        """ARB_SLIPPAGE widened by the Poly/Kalshi START-price gap. A larger start
+        gap means the platforms diverge more (and the window is more volatile), so
+        we cross the book harder to ensure BOTH legs fill (a full hedge — avoiding a
+        naked leg) and to reach deeper liquidity. = base + GAP_K × gap$, capped at
+        ARB_SLIPPAGE_MAX. GAP_K=0 → the fixed base slippage (unchanged)."""
+        if self.slip_gap_k <= 0:
+            return self.slippage
+        gap = self._strike_gap(poly, kalshi)
+        if gap is None:
+            return self.slippage
+        eff = min(self.slip_max, self.slippage + self.slip_gap_k * gap)
+        if eff > self.slippage + 1e-9:
+            key = self._key(poly, kalshi)
+            if key not in self._slip_logged:
+                self._slip_logged.add(key)
+                coin = (kalshi.get("coin") or poly.get("coin") or "")
+                self._log_event(
+                    f"[SLIP {coin.upper()}] start gap ${gap:.0f} → slippage "
+                    f"{self.slippage:.2f}→{eff:.2f} (cross harder to fully hedge)")
+        return eff
+
     def _secs_to_close(self, poly: Dict, kalshi: Dict) -> Optional[float]:
         """Seconds until the EARLIER of the two windows closes (None if unknown)."""
         now = clock.now_utc()
@@ -942,6 +1048,7 @@ class ArbExecutor:
         then keep the matched pairs, sweep any resting Kalshi order, and UNWIND any
         orphan (sell it back) → never left holding a naked leg."""
         key = self._key(poly, kalshi)
+        self._active_slip = self._eff_slippage(poly, kalshi)   # gap-scaled for this trade
 
         trade_id = uuid.uuid4().hex[:6]
         coin = (poly.get("coin") or kalshi.get("coin") or "?").upper()
@@ -968,9 +1075,11 @@ class ArbExecutor:
                         "kalshi": {"status": "box-complete"},
                         "filled": 0, "trade_id": trade_id}
             # Open new exposure, but never let it exceed the cap (not even by 1).
-            headroom = self.box_max_open - (-net_opp)   # cap − current one-sided exposure
+            secs = self._secs_to_close(poly, kalshi)
+            cap = self._box_cap(key, poly, kalshi, secs)   # live-BTC scaler
+            headroom = cap - (-net_opp)                     # cap − current one-sided exposure
             if headroom < 1:
-                self._reject("box_full", f"{opp.direction} at cap {self.box_max_open}")
+                self._reject("box_full", f"{opp.direction} at cap {cap}")
                 return {"poly": {"status": "SKIPPED (box at max_open)"},
                         "kalshi": {"status": "SKIPPED (box at max_open)"},
                         "filled": 0, "trade_id": trade_id}
@@ -986,7 +1095,7 @@ class ArbExecutor:
         # allowed here (capped by ARB_BOX_MAX_OPEN) is below that, we DON'T
         # overbuy and we DON'T exceed the cap — we skip the open. Raise the cap
         # (or ARB_BET_USDC) to trade cheaper legs.
-        poly_lim = min(0.99, poly_leg.ask + self.slippage)
+        poly_lim = min(0.99, poly_leg.ask + self._active_slip)
         if poly_lim > 0 and qty * poly_lim < POLY_MIN_USDC:
             need = math.ceil(POLY_MIN_USDC / poly_lim)
             self._reject("poly_min",
@@ -1067,8 +1176,18 @@ class ArbExecutor:
             box[opp.direction] += matched
             boxed   = min(box["PY_KN"], box["PN_KY"])
             exposed = abs(box["PY_KN"] - box["PN_KY"])
+            # Live disagreement exposure: every one-sided (un-boxed) pair in THIS
+            # window shares the same close-vs-start outcome, so they all swing
+            # together — ≈ $1 per pair if the platforms split. boxed pairs are
+            # risk-free ($2 locked). This is the $ you'd lose if this window
+            # disagrees unfavorably, against your box_max_open × $1 budget.
+            split_risk = exposed * 1.0
+            budget = self._box_cap(key, poly, kalshi,
+                                   self._secs_to_close(poly, kalshi)) * 1.0
             box_note = (f"box [{box_action}]: boxed={boxed} (risk-free)  "
-                        f"exposed={exposed} ({'PY_KN' if box['PY_KN']>box['PN_KY'] else 'PN_KY'})")
+                        f"exposed={exposed} ({'PY_KN' if box['PY_KN']>box['PN_KY'] else 'PN_KY'})  "
+                        f"→ window-split risk ±${split_risk:,.0f} of ${budget:,.0f} budget "
+                        f"({100*split_risk/budget if budget else 0:.0f}% used)")
 
         self._record_entry(trade_id, coin, opp, rec_qty,
                            poly_res, kalshi_res, box_note)
@@ -1212,12 +1331,12 @@ class ArbExecutor:
         """
         self._refresh_balances()
 
-        poly_price   = min(0.99, poly_leg.ask + self.slippage)
+        poly_price   = min(0.99, poly_leg.ask + self._active_slip)
         poly_need    = max(POLY_MIN_USDC, qty * poly_price)
         # Reserve the WORST-CASE Kalshi spend — the market order's limit is
         # ask + kalshi_max_slip, not ask + slippage. Under-reserving here lets the
         # gate pass, Poly fill, then Kalshi reject for funds → naked Poly.
-        kalshi_slip  = self.kalshi_max_slip if self.kalshi_market else self.slippage
+        kalshi_slip  = self.kalshi_max_slip if self.kalshi_market else self._active_slip
         kalshi_pc    = max(1, min(99, int(round((kalshi_leg.ask + kalshi_slip) * 100))))
         kalshi_need  = qty * kalshi_pc + estimate_fee_cents(kalshi_pc, qty)   # cents
 
@@ -1325,7 +1444,7 @@ class ArbExecutor:
         Order price = live ask + ARB_SLIPPAGE (how aggressively we cross the
         book). Capped at 0.99 / 99¢.
         """
-        max_price = min(0.99, leg.ask + self.slippage)
+        max_price = min(0.99, leg.ask + self._active_slip)
         if leg.platform == "poly":
             # Buy by EXACT share count, not USDC. A USDC-amount market order spends
             # the whole budget, so a cheaper-than-limit fill OVER-buys (wanted 4,
@@ -1424,8 +1543,8 @@ class ArbExecutor:
         poly_fill   = _poly_fill_price(poly_res)
         kalshi_fill = _kalshi_fill_price(kalshi_res)
         # The limit each order was SENT with — exactly what _place_leg uses.
-        poly_sent   = min(0.99, poly_leg.ask + self.slippage)
-        kslip       = self.kalshi_max_slip if self.kalshi_market else self.slippage
+        poly_sent   = min(0.99, poly_leg.ask + self._active_slip)
+        kslip       = self.kalshi_max_slip if self.kalshi_market else self._active_slip
         kalshi_sent = min(0.99, kalshi_leg.ask + kslip)
 
         def px(leg, sent, fill):
