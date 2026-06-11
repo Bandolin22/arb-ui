@@ -1712,10 +1712,15 @@ class ArbExecutor:
                     ticker=leg.ticker, side=leg.side, count=qty,
                     max_price_cents=int(round(cap * 100)), label=f"{leg.role}",
                     book_ask_cents=kalshi_book_ask,
-                    # Cancel the unfilled remainder only when we'd unwind IMMEDIATELY.
-                    # If unwind-wait is on (or non-unwind mode), leave it RESTING so it
+                    # KALSHI_FIRST is always immediate-or-cancel: Kalshi is the FIRST
+                    # leg and Poly is sized to its fill, so a resting remainder could
+                    # only fill later as a NAKED Kalshi — cancel it now regardless of
+                    # the wait setting (the wait only helps the naked-Poly case, which
+                    # kalshi_first can't produce). Otherwise cancel only when we'd
+                    # unwind immediately; with unwind-wait on, leave it RESTING so it
                     # can still complete the hedge during the wait window.
-                    cancel_remainder=(self.unwind_naked and self.unwind_wait_secs <= 0),
+                    cancel_remainder=(self.order_mode == "kalshi_first"
+                                      or (self.unwind_naked and self.unwind_wait_secs <= 0)),
                 )
             else:
                 res = self._kalshi.place_limit_buy(
