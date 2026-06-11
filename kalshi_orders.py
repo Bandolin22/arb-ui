@@ -323,6 +323,34 @@ class KalshiOrderClient:
                 return _filled_from_order(o, count)
         return None
 
+    def order_remaining(self, ticker: str, order_id: str) -> Optional[int]:
+        """Contracts STILL resting (unfilled) for `order_id`. 0 = fully filled,
+        None = couldn't read (API error / not found). Uses the by-id endpoint
+        (returns the order even after it fills), falling back to the list."""
+        try:
+            r = self._session.get(f"{KALSHI_BASE}/portfolio/orders/{order_id}", timeout=10)
+            if r.status_code == 200:
+                o = (r.json() or {}).get("order") or {}
+                if (o.get("status") or "").lower() == "executed":
+                    return 0
+                rc = o.get("remaining_count", o.get("remaining_count_fp"))
+                if rc is not None:
+                    return int(rc)
+        except requests.RequestException:
+            pass
+        try:
+            r = self._session.get(f"{KALSHI_BASE}/portfolio/orders",
+                                  params={"ticker": ticker, "limit": 100}, timeout=10)
+            for o in (r.json().get("orders", []) if r.status_code == 200 else []):
+                if o.get("order_id") == order_id:
+                    if (o.get("status") or "").lower() == "executed":
+                        return 0
+                    rc = o.get("remaining_count", o.get("remaining_count_fp"))
+                    return int(rc) if rc is not None else None
+        except requests.RequestException:
+            pass
+        return None
+
     def _recover_timed_out_order(self, ticker: str, client_order_id: str, count: int,
                                  cancel_remainder: bool, tag: str) -> Optional[Dict]:
         """After a timed-out POST, poll Kalshi (by our client_order_id) for a few

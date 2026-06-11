@@ -787,12 +787,27 @@ class ArbExecutor:
                 locked["kalshi"] -= sold      # rebalance: those contracts are gone
         elif excess_p > 0:
             poly_buy_res = next((r for p, _l, _f, r in placed if p == "poly"), {})
+            k_buy_res    = next((r for p, _l, _f, r in placed if p == "kalshi"), {})
+            # ARB_UNWIND_WAIT_SECS in box mode: if the completing Kalshi cover is
+            # still RESTING, give it the wait window to fill before unwinding the
+            # excess Poly — each late fill completes one opposite pair (credited to
+            # the box). Without a resting order this is the old immediate unwind.
+            wait_order = None
+            if (self.unwind_wait_secs > 0 and (k_buy_res or {}).get("order_id")
+                    and (k_buy_res or {}).get("status") in ("RESTING", "PARTIAL")):
+                wait_order = (kalshi_leg.ticker, k_buy_res["order_id"], secs_left)
+            _cdir = "PN_KY" if exposed > 0 else "PY_KN"
+            def _credit_box(n, _d=_cdir):
+                if key in self._box:
+                    self._box[key][_d] += n        # a late Kalshi fill completed n opposite pairs
             self._unwind_naked_poly(coin, poly_leg, excess_p,
-                                    locked["poly"], locked["kalshi"], buy_res=poly_buy_res)
-            # Rebalance (mirror the Kalshi case): the background unwind flattens
-            # this excess Poly, so drop it from `locked` now — otherwise a LATER
-            # _hedge_box cycle in the same window would see stale Poly, over-credit
-            # the box, and over-buy Kalshi to match Poly that's already gone.
+                                    locked["poly"], locked["kalshi"], buy_res=poly_buy_res,
+                                    wait_order=wait_order,
+                                    on_late=(_credit_box if wait_order else None))
+            # Rebalance (mirror the Kalshi case): the background unwind / late-hedge
+            # flattens this excess Poly, so drop it from `locked` now — otherwise a
+            # LATER _hedge_box cycle in the same window would see stale Poly, over-
+            # credit the box, and over-buy Kalshi to match Poly that's already gone.
             locked["poly"] -= excess_p
 
         if not placed:
@@ -1356,18 +1371,67 @@ class ArbExecutor:
             pass
 
     def _unwind_naked_poly(self, coin: str, poly_leg: Leg, naked: int,
-                           poly_filled: int, kfilled: int, buy_res: Dict = None) -> None:
+                           poly_filled: int, kfilled: int, buy_res: Dict = None,
+                           wait_order: tuple = None, on_late=None) -> None:
         """Poly over-filled vs Kalshi → SELL the unmatched Poly back. BUT Poly
         shares aren't sellable the instant after buying — the buy must settle
         on-chain first (selling immediately gives 'balance: 0'). So we retry the
         sell in a BACKGROUND thread with backoff, instead of failing once and
-        leaving it naked. Doesn't block the trading loop."""
+        leaving it naked. Doesn't block the trading loop.
+
+        wait_order=(ticker, order_id, secs_left): if given and unwind-wait is on,
+        FIRST watch that resting Kalshi order for up to unwind_wait_secs (capped at
+        the window close). Each contract it fills hedges one naked Poly — credited
+        via on_late(n) — shrinking the unwind; only the STILL-naked remainder is
+        sold. This is what makes ARB_UNWIND_WAIT_SECS apply to box completions."""
         if not self.unwind_naked:
             self._log_event(f"[NAKED-POLY {coin}] {naked} Poly {poly_leg.side.upper()} UNHEDGED "
                             f"(ARB_UNWIND_NAKED=0). poly {poly_filled}/kalshi {kfilled}.")
             return
 
         def _bg():
+            nonlocal naked
+            # Optional: wait for a RESTING Kalshi order to complete the hedge before
+            # selling — so we unwind only what truly can't be hedged.
+            if wait_order and self.unwind_wait_secs > 0:
+                tkr, oid, secs_left = wait_order
+                init_rem = self._kalshi.order_remaining(tkr, oid)
+                credited = 0
+                cap = max(0.0, (secs_left if secs_left is not None else 9999) - 10.0)
+                deadline = time.time() + min(self.unwind_wait_secs, cap)
+                while time.time() < deadline and naked > 0:
+                    time.sleep(self.unwind_wait_poll)
+                    rem = self._kalshi.order_remaining(tkr, oid)
+                    if rem is None:
+                        continue
+                    if init_rem is None:
+                        init_rem = rem
+                    new = min(naked, max(0, (init_rem - rem) - credited))   # newly hedged
+                    if new > 0:
+                        naked -= new; credited += new
+                        if on_late:
+                            try: on_late(new)
+                            except Exception: pass
+                    if naked <= 0 or rem == 0:
+                        break
+                try: self._kalshi.cancel_order(oid)        # stop further fills; no-op if filled/gone
+                except Exception: pass
+                rem = self._kalshi.order_remaining(tkr, oid)   # final reconcile post-cancel
+                if rem is not None and init_rem is not None:
+                    new = min(naked, max(0, (init_rem - rem) - credited))
+                    if new > 0:
+                        naked -= new; credited += new
+                        if on_late:
+                            try: on_late(new)
+                            except Exception: pass
+                if naked <= 0:
+                    self._log_event(f"[UNWIND-WAIT {coin}] resting Kalshi completed the hedge "
+                                    f"({credited}) → no Poly unwind ✓")
+                    return
+                self._log_event(f"[UNWIND-WAIT {coin}] {self.unwind_wait_secs:.0f}s wait elapsed "
+                                f"({credited} late-hedged) → unwinding {naked} still-naked Poly "
+                                f"{poly_leg.side.upper()} @ market")
+
             for delay in (3.0, 4.0, 5.0, 6.0):    # wait for the buy to settle, then retry
                 time.sleep(delay)
                 res = {}
