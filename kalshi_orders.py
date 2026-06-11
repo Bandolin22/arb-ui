@@ -308,6 +308,21 @@ class KalshiOrderClient:
                 return o
         return None
 
+    def order_filled_count(self, ticker: str, order_id: str, count: int) -> Optional[int]:
+        """Contracts filled so far for a specific resting `order_id` on `ticker`.
+        Returns the filled count if the order is found, else None (not found / API
+        error → caller must treat as UNKNOWN, never assume filled)."""
+        try:
+            r = self._session.get(f"{KALSHI_BASE}/portfolio/orders",
+                                  params={"ticker": ticker, "limit": 100}, timeout=10)
+            orders = r.json().get("orders", []) if r.status_code == 200 else []
+        except requests.RequestException:
+            return None
+        for o in orders:
+            if o.get("order_id") == order_id:
+                return _filled_from_order(o, count)
+        return None
+
     def _recover_timed_out_order(self, ticker: str, client_order_id: str, count: int,
                                  cancel_remainder: bool, tag: str) -> Optional[Dict]:
         """After a timed-out POST, poll Kalshi (by our client_order_id) for a few

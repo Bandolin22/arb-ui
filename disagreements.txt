@@ -1,695 +1,216 @@
-PolyMarket vs Kalshi — outcome DISAGREEMENTS over last 30 day(s)
-Generated 2026-06-04 00:27 UTC   |   coins: ETH
-Total disagreements: 173
-
-[2026-06-03 04:30 AM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1780474500
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26JUN030430-30)
-
-[2026-06-03 01:30 AM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1780463700
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26JUN030130-30)
-
-[2026-06-02 02:45 AM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1780381800
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26JUN020245-45)
-
-[2026-06-01 10:15 AM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1780322400
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26JUN011015-15)
-
-[2026-06-01 07:30 AM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1780312500
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26JUN010730-30)
-
-[2026-06-01 01:15 AM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1780290000
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26JUN010115-15)
-
-[2026-06-01 01:00 AM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1780289100
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26JUN010100-00)
-
-[2026-05-31 04:45 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1780259400
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY311645-45)
-
-[2026-05-31 02:30 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1780251300
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY311430-30)
-
-[2026-05-31 01:30 AM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1780204500
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY310130-30)
-
-[2026-05-31 12:45 AM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1780201800
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY310045-45)
-
-[2026-05-30 10:00 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1780191900
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY302200-00)
-
-[2026-05-30 08:15 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1780185600
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY302015-15)
-
-[2026-05-30 04:15 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1780171200
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY301615-15)
-
-[2026-05-29 08:15 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1780099200
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY292015-15)
-
-[2026-05-29 07:00 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1780094700
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY291900-00)
-
-[2026-05-29 01:00 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1780073100
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY291300-00)
-
-[2026-05-29 08:00 AM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1780055100
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY290800-00)
-
-[2026-05-29 02:30 AM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1780035300
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY290230-30)
-
-[2026-05-28 01:30 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779988500
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY281330-30)
-
-[2026-05-28 09:00 AM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779972300
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY280900-00)
-
-[2026-05-28 07:15 AM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779966000
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY280715-15)
-
-[2026-05-27 03:30 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779909300
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY271530-30)
-
-[2026-05-27 06:30 AM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779876900
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY270630-30)
-
-[2026-05-27 03:45 AM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779867000
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY270345-45)
-
-[2026-05-27 01:15 AM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779858000
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY270115-15)
-
-[2026-05-26 10:00 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779846300
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY262200-00)
-
-[2026-05-26 09:45 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779845400
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY262145-45)
-
-[2026-05-26 07:30 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779837300
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY261930-30)
-
-[2026-05-26 07:00 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779835500
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY261900-00)
-
-[2026-05-26 03:00 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779821100
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY261500-00)
-
-[2026-05-26 02:30 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779819300
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY261430-30)
-
-[2026-05-26 11:15 AM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779807600
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY261115-15)
-
-[2026-05-26 06:00 AM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779788700
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY260600-00)
-
-[2026-05-26 04:00 AM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779781500
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY260400-00)
-
-[2026-05-25 07:30 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779750900
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY251930-30)
-
-[2026-05-25 03:30 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779736500
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY251530-30)
-
-[2026-05-25 01:30 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779729300
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY251330-30)
-
-[2026-05-25 11:45 AM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779723000
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY251145-45)
-
-[2026-05-25 10:00 AM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779716700
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY251000-00)
-
-[2026-05-25 09:00 AM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779713100
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY250900-00)
-
-[2026-05-25 04:30 AM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779696900
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY250430-30)
-
-[2026-05-24 09:00 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779669900
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY242100-00)
-
-[2026-05-24 06:00 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779659100
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY241800-00)
-
-[2026-05-24 10:30 AM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779632100
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY241030-30)
-
-[2026-05-24 05:30 AM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779614100
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY240530-30)
-
-[2026-05-24 05:00 AM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779612300
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY240500-00)
-
-[2026-05-23 10:30 AM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779545700
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY231030-30)
-
-[2026-05-23 06:30 AM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779531300
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY230630-30)
-
-[2026-05-23 05:45 AM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779528600
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY230545-45)
-
-[2026-05-22 08:15 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779494400
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY222015-15)
-
-[2026-05-22 05:15 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779483600
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY221715-15)
-
-[2026-05-22 04:00 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779479100
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY221600-00)
-
-[2026-05-22 02:15 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779472800
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY221415-15)
-
-[2026-05-22 01:45 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779471000
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY221345-45)
-
-[2026-05-22 12:30 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779466500
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY221230-30)
-
-[2026-05-22 11:15 AM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779462000
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY221115-15)
-
-[2026-05-22 09:15 AM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779454800
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY220915-15)
-
-[2026-05-22 07:15 AM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779447600
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY220715-15)
-
-[2026-05-21 11:45 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779420600
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY212345-45)
-
-[2026-05-21 10:45 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779417000
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY212245-45)
-
-[2026-05-21 02:30 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779387300
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY211430-30)
-
-[2026-05-21 02:00 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779385500
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY211400-00)
-
-[2026-05-21 10:30 AM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779372900
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY211030-30)
-
-[2026-05-21 05:15 AM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779354000
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY210515-15)
-
-[2026-05-21 12:00 AM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779335100
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY210000-00)
-
-[2026-05-20 11:15 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779332400
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY202315-15)
-
-[2026-05-20 04:45 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779309000
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY201645-45)
-
-[2026-05-20 02:45 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779301800
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY201445-45)
-
-[2026-05-20 01:00 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779295500
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY201300-00)
-
-[2026-05-20 06:45 AM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779273000
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY200645-45)
-
-[2026-05-20 12:30 AM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779250500
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY200030-30)
-
-[2026-05-19 05:45 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779226200
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY191745-45)
-
-[2026-05-19 04:30 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779221700
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY191630-30)
-
-[2026-05-19 12:00 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779205500
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY191200-00)
-
-[2026-05-19 07:15 AM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779188400
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY190715-15)
-
-[2026-05-18 11:30 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779160500
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY182330-30)
-
-[2026-05-18 10:15 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779156000
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY182215-15)
-
-[2026-05-18 07:15 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779145200
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY181915-15)
-
-[2026-05-18 06:15 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779141600
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY181815-15)
-
-[2026-05-18 06:00 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779140700
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY181800-00)
-
-[2026-05-18 01:00 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779122700
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY181300-00)
-
-[2026-05-18 12:00 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779119100
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY181200-00)
-
-[2026-05-18 04:30 AM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779092100
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY180430-30)
-
-[2026-05-18 04:15 AM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779091200
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY180415-15)
-
-[2026-05-17 09:45 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779067800
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY172145-45)
-
-[2026-05-17 09:15 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779066000
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY172115-15)
-
-[2026-05-17 04:00 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779047100
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY171600-00)
-
-[2026-05-17 02:45 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779042600
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY171445-45)
-
-[2026-05-17 02:30 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779041700
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY171430-30)
-
-[2026-05-17 02:15 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779040800
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY171415-15)
-
-[2026-05-17 10:30 AM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1779027300
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY171030-30)
-
-[2026-05-16 10:45 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778985000
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY162245-45)
-
-[2026-05-16 10:00 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778982300
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY162200-00)
-
-[2026-05-16 07:45 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778974200
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY161945-45)
-
-[2026-05-16 06:00 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778967900
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY161800-00)
-
-[2026-05-16 04:30 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778962500
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY161630-30)
-
-[2026-05-16 04:45 AM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778920200
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY160445-45)
-
-[2026-05-16 01:15 AM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778907600
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY160115-15)
-
-[2026-05-15 11:30 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778901300
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY152330-30)
-
-[2026-05-15 09:45 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778895000
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY152145-45)
-
-[2026-05-15 06:30 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778883300
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY151830-30)
-
-[2026-05-15 03:00 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778870700
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY151500-00)
-
-[2026-05-15 01:45 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778866200
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY151345-45)
-
-[2026-05-15 11:00 AM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778856300
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY151100-00)
-
-[2026-05-15 10:45 AM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778855400
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY151045-45)
-
-[2026-05-15 09:30 AM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778850900
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY150930-30)
-
-[2026-05-15 09:00 AM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778849100
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY150900-00)
-
-[2026-05-15 07:30 AM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778843700
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY150730-30)
-
-[2026-05-15 06:45 AM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778841000
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY150645-45)
-
-[2026-05-14 02:30 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778782500
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY141430-30)
-
-[2026-05-14 11:45 AM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778772600
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY141145-45)
-
-[2026-05-14 08:00 AM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778759100
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY140800-00)
-
-[2026-05-13 09:45 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778722200
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY132145-45)
-
-[2026-05-13 09:00 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778719500
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY132100-00)
-
-[2026-05-13 06:15 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778709600
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY131815-15)
-
-[2026-05-13 02:30 AM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778652900
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY130230-30)
-
-[2026-05-12 11:15 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778641200
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY122315-15)
-
-[2026-05-12 09:15 AM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778590800
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY120915-15)
-
-[2026-05-12 06:15 AM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778580000
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY120615-15)
-
-[2026-05-12 01:45 AM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778563800
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY120145-45)
-
-[2026-05-11 04:30 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778530500
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY111630-30)
-
-[2026-05-11 08:00 AM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778499900
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY110800-00)
-
-[2026-05-10 11:00 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778467500
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY102300-00)
-
-[2026-05-10 10:00 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778463900
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY102200-00)
-
-[2026-05-10 08:45 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778459400
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY102045-45)
-
-[2026-05-10 05:45 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778448600
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY101745-45)
-
-[2026-05-10 01:45 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778434200
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY101345-45)
-
-[2026-05-10 11:00 AM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778424300
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY101100-00)
-
-[2026-05-10 09:00 AM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778417100
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY100900-00)
-
-[2026-05-10 03:00 AM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778395500
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY100300-00)
-
-[2026-05-10 01:15 AM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778389200
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY100115-15)
-
-[2026-05-09 10:45 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778380200
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY092245-45)
-
-[2026-05-09 09:45 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778376600
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY092145-45)
-
-[2026-05-09 01:00 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778345100
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY091300-00)
-
-[2026-05-09 12:45 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778344200
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY091245-45)
-
-[2026-05-08 05:30 AM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778231700
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY080530-30)
-
-[2026-05-08 03:30 AM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778224500
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY080330-30)
-
-[2026-05-08 12:30 AM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778213700
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY080030-30)
-
-[2026-05-07 08:00 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778197500
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY072000-00)
-
-[2026-05-07 04:15 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778184000
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY071615-15)
-
-[2026-05-07 03:00 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778179500
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY071500-00)
-
-[2026-05-07 02:30 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778177700
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY071430-30)
-
-[2026-05-07 02:15 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778176800
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY071415-15)
-
-[2026-05-07 11:15 AM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778166000
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY071115-15)
-
-[2026-05-07 09:00 AM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778157900
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY070900-00)
-
-[2026-05-07 08:45 AM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778157000
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY070845-45)
-
-[2026-05-07 02:00 AM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778132700
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY070200-00)
-
-[2026-05-06 11:30 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778123700
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY062330-30)
-
-[2026-05-06 10:45 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778121000
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY062245-45)
-
-[2026-05-06 07:45 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778110200
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY061945-45)
-
-[2026-05-06 07:00 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778107500
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY061900-00)
-
-[2026-05-06 03:15 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778094000
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY061515-15)
-
-[2026-05-06 02:45 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778092200
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY061445-45)
-
-[2026-05-06 01:00 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778085900
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY061300-00)
-
-[2026-05-06 12:00 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778082300
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY061200-00)
-
-[2026-05-06 11:45 AM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778081400
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY061145-45)
-
-[2026-05-06 08:00 AM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778067900
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY060800-00)
-
-[2026-05-06 07:00 AM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778064300
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY060700-00)
-
-[2026-05-06 06:45 AM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778063400
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY060645-45)
-
-[2026-05-06 06:15 AM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778061600
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY060615-15)
-
-[2026-05-06 04:00 AM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778053500
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY060400-00)
-
-[2026-05-06 03:15 AM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778050800
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY060315-15)
-
-[2026-05-06 12:15 AM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778040000
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY060015-15)
-
-[2026-05-05 11:45 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778038200
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY052345-45)
-
-[2026-05-05 10:45 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778034600
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY052245-45)
-
-[2026-05-05 01:30 PM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778001300
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY051330-30)
-
-[2026-05-05 01:15 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1778000400
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY051315-15)
-
-[2026-05-05 10:30 AM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1777990500
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY051030-30)
-
-[2026-05-05 07:30 AM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1777979700
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY050730-30)
-
-[2026-05-05 06:00 AM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1777974300
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY050600-00)
-
-[2026-05-05 12:30 AM ET] ETH  Poly=DOWN  Kalshi=UP
-  Poly:   https://polymarket.com/event/eth-updown-15m-1777954500
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY050030-30)
-
-[2026-05-04 10:00 PM ET] ETH  Poly=UP  Kalshi=DOWN
-  Poly:   https://polymarket.com/event/eth-updown-15m-1777945500
-  Kalshi: https://kalshi.com/markets/kxeth15m   (ticker KXETH15M-26MAY042200-00)
+PolyMarket vs Kalshi — outcome DISAGREEMENTS over last 7 day(s)
+Generated 2026-06-11 06:30 UTC   |   coins: BTC
+Total disagreements: 30
+Poly  start/end = Pyth oracle @ exact open/close second (≈ Poly's Chainlink, ~$2).
+Kalshi start/end = floor_strike / expiration_value (CF-Benchmarks BRTI, exact).
+A window splits when the close lands BETWEEN the two platforms' START refs.
+
+[2026-06-11 01:30 AM ET] BTC  Poly=UP  Kalshi=DOWN
+  Poly  (Pyth):      start $62,549.45 → end $62,636.00  (move +$86.55 → UP)
+  Kalshi(CF-Bench):  start $62,549.30 → end $62,542.81  (move −$6.49 → DOWN)
+  start gap (Kalshi−Poly): −$0.15   ← reference difference that split the outcome
+  Poly:   https://polymarket.com/event/btc-updown-15m-1781154900
+  Kalshi: https://kalshi.com/markets/kxbtc15m   (ticker KXBTC15M-26JUN110130-30)
+
+[2026-06-10 07:45 PM ET] BTC  Poly=DOWN  Kalshi=UP
+  Poly  (Pyth):      start $61,496.38 → end $61,544.00  (move +$47.62 → DOWN)
+  Kalshi(CF-Bench):  start $61,491.11 → end $61,493.71  (move +$2.60 → UP)
+  start gap (Kalshi−Poly): −$5.27   ← reference difference that split the outcome
+  Poly:   https://polymarket.com/event/btc-updown-15m-1781134200
+  Kalshi: https://kalshi.com/markets/kxbtc15m   (ticker KXBTC15M-26JUN101945-45)
+
+[2026-06-10 02:30 PM ET] BTC  Poly=UP  Kalshi=DOWN
+  Poly  (Pyth):      start $61,959.70 → end $62,016.00  (move +$56.30 → UP)
+  Kalshi(CF-Bench):  start $61,906.08 → end $61,873.46  (move −$32.62 → DOWN)
+  start gap (Kalshi−Poly): −$53.62   ← reference difference that split the outcome
+  Poly:   https://polymarket.com/event/btc-updown-15m-1781115300
+  Kalshi: https://kalshi.com/markets/kxbtc15m   (ticker KXBTC15M-26JUN101430-30)
+
+[2026-06-10 10:30 AM ET] BTC  Poly=UP  Kalshi=DOWN
+  Poly  (Pyth):      start $62,004.49 → end $62,052.77  (move +$48.28 → UP)
+  Kalshi(CF-Bench):  start $62,021.62 → end $62,002.68  (move −$18.94 → DOWN)
+  start gap (Kalshi−Poly): +$17.13   ← reference difference that split the outcome
+  Poly:   https://polymarket.com/event/btc-updown-15m-1781100900
+  Kalshi: https://kalshi.com/markets/kxbtc15m   (ticker KXBTC15M-26JUN101030-30)
+
+[2026-06-10 08:00 AM ET] BTC  Poly=UP  Kalshi=DOWN
+  Poly  (Pyth):      start $60,967.82 → end $61,034.04  (move +$66.22 → UP)
+  Kalshi(CF-Bench):  start $60,985.51 → end $60,985.37  (move −$0.14 → DOWN)
+  start gap (Kalshi−Poly): +$17.69   ← reference difference that split the outcome
+  Poly:   https://polymarket.com/event/btc-updown-15m-1781091900
+  Kalshi: https://kalshi.com/markets/kxbtc15m   (ticker KXBTC15M-26JUN100800-00)
+
+[2026-06-10 05:00 AM ET] BTC  Poly=UP  Kalshi=DOWN
+  Poly  (Pyth):      start $61,196.53 → end $61,261.56  (move +$65.03 → UP)
+  Kalshi(CF-Bench):  start $61,221.47 → end $61,217.25  (move −$4.22 → DOWN)
+  start gap (Kalshi−Poly): +$24.94   ← reference difference that split the outcome
+  Poly:   https://polymarket.com/event/btc-updown-15m-1781081100
+  Kalshi: https://kalshi.com/markets/kxbtc15m   (ticker KXBTC15M-26JUN100500-00)
+
+[2026-06-09 05:45 PM ET] BTC  Poly=DOWN  Kalshi=UP
+  Poly  (Pyth):      start $61,758.19 → end $61,792.90  (move +$34.71 → DOWN)
+  Kalshi(CF-Bench):  start $61,758.81 → end $61,759.81  (move +$1.00 → UP)
+  start gap (Kalshi−Poly): +$0.62   ← reference difference that split the outcome
+  Poly:   https://polymarket.com/event/btc-updown-15m-1781040600
+  Kalshi: https://kalshi.com/markets/kxbtc15m   (ticker KXBTC15M-26JUN091745-45)
+
+[2026-06-09 02:00 PM ET] BTC  Poly=UP  Kalshi=DOWN
+  Poly  (Pyth):      start $61,692.15 → end $61,692.01  (move −$0.14 → UP)
+  Kalshi(CF-Bench):  start $61,680.67 → end $61,666.83  (move −$13.84 → DOWN)
+  start gap (Kalshi−Poly): −$11.48   ← reference difference that split the outcome
+  Poly:   https://polymarket.com/event/btc-updown-15m-1781027100
+  Kalshi: https://kalshi.com/markets/kxbtc15m   (ticker KXBTC15M-26JUN091400-00)
+
+[2026-06-09 12:30 PM ET] BTC  Poly=UP  Kalshi=DOWN
+  Poly  (Pyth):      start $60,952.12 → end $61,043.99  (move +$91.87 → UP)
+  Kalshi(CF-Bench):  start $60,979.94 → end $60,972.01  (move −$7.93 → DOWN)
+  start gap (Kalshi−Poly): +$27.82   ← reference difference that split the outcome
+  Poly:   https://polymarket.com/event/btc-updown-15m-1781021700
+  Kalshi: https://kalshi.com/markets/kxbtc15m   (ticker KXBTC15M-26JUN091230-30)
+
+[2026-06-09 06:30 AM ET] BTC  Poly=DOWN  Kalshi=UP
+  Poly  (Pyth):      start $62,775.99 → end $62,741.39  (move −$34.60 → DOWN)
+  Kalshi(CF-Bench):  start $62,704.39 → end $62,707.80  (move +$3.41 → UP)
+  start gap (Kalshi−Poly): −$71.60   ← reference difference that split the outcome
+  Poly:   https://polymarket.com/event/btc-updown-15m-1781000100
+  Kalshi: https://kalshi.com/markets/kxbtc15m   (ticker KXBTC15M-26JUN090630-30)
+
+[2026-06-09 05:15 AM ET] BTC  Poly=UP  Kalshi=DOWN
+  Poly  (Pyth):      start $62,816.48 → end $62,853.95  (move +$37.47 → UP)
+  Kalshi(CF-Bench):  start $62,827.15 → end $62,809.20  (move −$17.95 → DOWN)
+  start gap (Kalshi−Poly): +$10.67   ← reference difference that split the outcome
+  Poly:   https://polymarket.com/event/btc-updown-15m-1780995600
+  Kalshi: https://kalshi.com/markets/kxbtc15m   (ticker KXBTC15M-26JUN090515-15)
+
+[2026-06-09 03:15 AM ET] BTC  Poly=DOWN  Kalshi=UP
+  Poly  (Pyth):      start $63,300.00 → end $63,298.42  (move −$1.58 → DOWN)
+  Kalshi(CF-Bench):  start $63,260.17 → end $63,286.58  (move +$26.41 → UP)
+  start gap (Kalshi−Poly): −$39.83   ← reference difference that split the outcome
+  Poly:   https://polymarket.com/event/btc-updown-15m-1780988400
+  Kalshi: https://kalshi.com/markets/kxbtc15m   (ticker KXBTC15M-26JUN090315-15)
+
+[2026-06-09 01:15 AM ET] BTC  Poly=UP  Kalshi=DOWN
+  Poly  (Pyth):      start $63,206.50 → end $63,252.01  (move +$45.51 → UP)
+  Kalshi(CF-Bench):  start $63,233.51 → end $63,228.38  (move −$5.13 → DOWN)
+  start gap (Kalshi−Poly): +$27.01   ← reference difference that split the outcome
+  Poly:   https://polymarket.com/event/btc-updown-15m-1780981200
+  Kalshi: https://kalshi.com/markets/kxbtc15m   (ticker KXBTC15M-26JUN090115-15)
+
+[2026-06-08 11:45 PM ET] BTC  Poly=UP  Kalshi=DOWN
+  Poly  (Pyth):      start $62,780.78 → end $62,825.05  (move +$44.27 → UP)
+  Kalshi(CF-Bench):  start $62,798.86 → end $62,789.13  (move −$9.73 → DOWN)
+  start gap (Kalshi−Poly): +$18.08   ← reference difference that split the outcome
+  Poly:   https://polymarket.com/event/btc-updown-15m-1780975800
+  Kalshi: https://kalshi.com/markets/kxbtc15m   (ticker KXBTC15M-26JUN082345-45)
+
+[2026-06-08 01:00 AM ET] BTC  Poly=DOWN  Kalshi=UP
+  Poly  (Pyth):      start $62,671.35 → end $62,684.61  (move +$13.26 → DOWN)
+  Kalshi(CF-Bench):  start $62,683.32 → end $62,735.86  (move +$52.54 → UP)
+  start gap (Kalshi−Poly): +$11.97   ← reference difference that split the outcome
+  Poly:   https://polymarket.com/event/btc-updown-15m-1780893900
+  Kalshi: https://kalshi.com/markets/kxbtc15m   (ticker KXBTC15M-26JUN080100-00)
+
+[2026-06-07 06:30 PM ET] BTC  Poly=DOWN  Kalshi=UP
+  Poly  (Pyth):      start $63,586.98 → end $62,995.38  (move −$591.60 → DOWN)
+  Kalshi(CF-Bench):  start $62,925.26 → end $62,946.71  (move +$21.45 → UP)
+  start gap (Kalshi−Poly): −$661.72   ← reference difference that split the outcome
+  Poly:   https://polymarket.com/event/btc-updown-15m-1780870500
+  Kalshi: https://kalshi.com/markets/kxbtc15m   (ticker KXBTC15M-26JUN071830-30)
+
+[2026-06-07 03:15 AM ET] BTC  Poly=UP  Kalshi=DOWN
+  Poly  (Pyth):      start $62,101.01 → end $62,131.32  (move +$30.31 → UP)
+  Kalshi(CF-Bench):  start $62,123.38 → end $62,111.14  (move −$12.24 → DOWN)
+  start gap (Kalshi−Poly): +$22.37   ← reference difference that split the outcome
+  Poly:   https://polymarket.com/event/btc-updown-15m-1780815600
+  Kalshi: https://kalshi.com/markets/kxbtc15m   (ticker KXBTC15M-26JUN070315-15)
+
+[2026-06-07 01:15 AM ET] BTC  Poly=DOWN  Kalshi=UP
+  Poly  (Pyth):      start $61,890.92 → end $61,884.01  (move −$6.91 → DOWN)
+  Kalshi(CF-Bench):  start $61,874.21 → end $61,884.50  (move +$10.29 → UP)
+  start gap (Kalshi−Poly): −$16.71   ← reference difference that split the outcome
+  Poly:   https://polymarket.com/event/btc-updown-15m-1780808400
+  Kalshi: https://kalshi.com/markets/kxbtc15m   (ticker KXBTC15M-26JUN070115-15)
+
+[2026-06-06 08:45 PM ET] BTC  Poly=DOWN  Kalshi=UP
+  Poly  (Pyth):      start $60,843.03 → end $60,798.24  (move −$44.79 → DOWN)
+  Kalshi(CF-Bench):  start $60,781.22 → end $60,787.88  (move +$6.66 → UP)
+  start gap (Kalshi−Poly): −$61.81   ← reference difference that split the outcome
+  Poly:   https://polymarket.com/event/btc-updown-15m-1780792200
+  Kalshi: https://kalshi.com/markets/kxbtc15m   (ticker KXBTC15M-26JUN062045-45)
+
+[2026-06-06 08:30 PM ET] BTC  Poly=UP  Kalshi=DOWN
+  Poly  (Pyth):      start $60,811.47 → end $60,843.03  (move +$31.56 → UP)
+  Kalshi(CF-Bench):  start $60,802.02 → end $60,781.22  (move −$20.80 → DOWN)
+  start gap (Kalshi−Poly): −$9.45   ← reference difference that split the outcome
+  Poly:   https://polymarket.com/event/btc-updown-15m-1780791300
+  Kalshi: https://kalshi.com/markets/kxbtc15m   (ticker KXBTC15M-26JUN062030-30)
+
+[2026-06-06 07:00 PM ET] BTC  Poly=DOWN  Kalshi=UP
+  Poly  (Pyth):      start $60,586.00 → end $60,543.52  (move −$42.48 → DOWN)
+  Kalshi(CF-Bench):  start $60,550.66 → end $60,584.16  (move +$33.50 → UP)
+  start gap (Kalshi−Poly): −$35.34   ← reference difference that split the outcome
+  Poly:   https://polymarket.com/event/btc-updown-15m-1780785900
+  Kalshi: https://kalshi.com/markets/kxbtc15m   (ticker KXBTC15M-26JUN061900-00)
+
+[2026-06-06 03:45 PM ET] BTC  Poly=UP  Kalshi=DOWN
+  Poly  (Pyth):      start $60,611.06 → end $60,622.00  (move +$10.94 → UP)
+  Kalshi(CF-Bench):  start $60,591.46 → end $60,587.60  (move −$3.86 → DOWN)
+  start gap (Kalshi−Poly): −$19.60   ← reference difference that split the outcome
+  Poly:   https://polymarket.com/event/btc-updown-15m-1780774200
+  Kalshi: https://kalshi.com/markets/kxbtc15m   (ticker KXBTC15M-26JUN061545-45)
+
+[2026-06-06 12:15 PM ET] BTC  Poly=UP  Kalshi=DOWN
+  Poly  (Pyth):      start $60,784.01 → end $60,784.72  (move +$0.71 → UP)
+  Kalshi(CF-Bench):  start $60,775.32 → end $60,769.58  (move −$5.74 → DOWN)
+  start gap (Kalshi−Poly): −$8.69   ← reference difference that split the outcome
+  Poly:   https://polymarket.com/event/btc-updown-15m-1780761600
+  Kalshi: https://kalshi.com/markets/kxbtc15m   (ticker KXBTC15M-26JUN061215-15)
+
+[2026-06-06 09:45 AM ET] BTC  Poly=UP  Kalshi=DOWN
+  Poly  (Pyth):      start $60,878.24 → end $60,899.59  (move +$21.35 → UP)
+  Kalshi(CF-Bench):  start $60,867.52 → end $60,846.04  (move −$21.48 → DOWN)
+  start gap (Kalshi−Poly): −$10.72   ← reference difference that split the outcome
+  Poly:   https://polymarket.com/event/btc-updown-15m-1780752600
+  Kalshi: https://kalshi.com/markets/kxbtc15m   (ticker KXBTC15M-26JUN060945-45)
+
+[2026-06-06 12:00 AM ET] BTC  Poly=DOWN  Kalshi=UP
+  Poly  (Pyth):      start $60,708.33 → end $60,687.05  (move −$21.28 → DOWN)
+  Kalshi(CF-Bench):  start $60,636.91 → end $60,670.30  (move +$33.39 → UP)
+  start gap (Kalshi−Poly): −$71.42   ← reference difference that split the outcome
+  Poly:   https://polymarket.com/event/btc-updown-15m-1780717500
+  Kalshi: https://kalshi.com/markets/kxbtc15m   (ticker KXBTC15M-26JUN060000-00)
+
+[2026-06-05 03:15 PM ET] BTC  Poly=UP  Kalshi=DOWN
+  Poly  (Pyth):      start $59,396.00 → end $59,392.00  (move −$4.00 → UP)
+  Kalshi(CF-Bench):  start $59,366.86 → end $59,345.73  (move −$21.13 → DOWN)
+  start gap (Kalshi−Poly): −$29.14   ← reference difference that split the outcome
+  Poly:   https://polymarket.com/event/btc-updown-15m-1780686000
+  Kalshi: https://kalshi.com/markets/kxbtc15m   (ticker KXBTC15M-26JUN051515-15)
+
+[2026-06-05 02:00 PM ET] BTC  Poly=UP  Kalshi=DOWN
+  Poly  (Pyth):      start $60,755.82 → end $60,814.00  (move +$58.18 → UP)
+  Kalshi(CF-Bench):  start $60,816.10 → end $60,750.02  (move −$66.08 → DOWN)
+  start gap (Kalshi−Poly): +$60.28   ← reference difference that split the outcome
+  Poly:   https://polymarket.com/event/btc-updown-15m-1780681500
+  Kalshi: https://kalshi.com/markets/kxbtc15m   (ticker KXBTC15M-26JUN051400-00)
+
+[2026-06-04 09:30 PM ET] BTC  Poly=DOWN  Kalshi=UP
+  Poly  (Pyth):      start $63,361.91 → end $63,344.00  (move −$17.91 → DOWN)
+  Kalshi(CF-Bench):  start $63,243.21 → end $63,253.92  (move +$10.71 → UP)
+  start gap (Kalshi−Poly): −$118.70   ← reference difference that split the outcome
+  Poly:   https://polymarket.com/event/btc-updown-15m-1780622100
+  Kalshi: https://kalshi.com/markets/kxbtc15m   (ticker KXBTC15M-26JUN042130-30)
+
+[2026-06-04 06:15 PM ET] BTC  Poly=UP  Kalshi=DOWN
+  Poly  (Pyth):      start $63,286.21 → end $63,292.01  (move +$5.80 → UP)
+  Kalshi(CF-Bench):  start $63,232.72 → end $63,220.92  (move −$11.80 → DOWN)
+  start gap (Kalshi−Poly): −$53.49   ← reference difference that split the outcome
+  Poly:   https://polymarket.com/event/btc-updown-15m-1780610400
+  Kalshi: https://kalshi.com/markets/kxbtc15m   (ticker KXBTC15M-26JUN041815-15)
+
+[2026-06-04 03:15 PM ET] BTC  Poly=UP  Kalshi=DOWN
+  Poly  (Pyth):      start $63,819.62 → end $63,886.33  (move +$66.71 → UP)
+  Kalshi(CF-Bench):  start $63,765.68 → end $63,723.70  (move −$41.98 → DOWN)
+  start gap (Kalshi−Poly): −$53.94   ← reference difference that split the outcome
+  Poly:   https://polymarket.com/event/btc-updown-15m-1780599600
+  Kalshi: https://kalshi.com/markets/kxbtc15m   (ticker KXBTC15M-26JUN041515-15)

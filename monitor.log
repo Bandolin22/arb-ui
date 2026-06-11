@@ -67,3 +67,106 @@
 2026-06-07 00:44:04,004  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/time "HTTP/2 200 OK"
 2026-06-07 00:44:04,275  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/balance-allowance?signature_type=3&asset_type=COLLATERAL "HTTP/2 200 OK"
 2026-06-07 00:45:21,363  polymarket INFO    WS connected, subscribed to 2 tokens
+2026-06-09 08:16:55,626  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/time "HTTP/2 200 OK"
+2026-06-09 08:16:56,437  httpx      INFO    HTTP Request: POST https://clob.polymarket.com/auth/api-key "HTTP/2 400 Bad Request"
+2026-06-09 08:16:56,437  py_clob_client_v2.http_helpers.helpers ERROR   [py_clob_client_v2] request error status=400 url=https://clob.polymarket.com/auth/api-key body={"error":"Could not create api key"}
+
+2026-06-09 08:16:56,710  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/time "HTTP/2 200 OK"
+2026-06-09 08:16:56,983  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/auth/derive-api-key "HTTP/2 200 OK"
+2026-06-09 08:17:06,581  kalshi     INFO    Kalshi WS connected, subscribed: ['KXBTC15M-26JUN091130-30']
+2026-06-09 08:17:10,403  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/time "HTTP/2 200 OK"
+2026-06-09 08:17:10,679  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/balance-allowance?signature_type=3&asset_type=COLLATERAL "HTTP/2 200 OK"
+2026-06-09 08:17:11,454  polymarket INFO    WS connected, subscribed to 2 tokens
+2026-06-09 08:17:43,009  kalshi     WARNING Kalshi WS error (sent 1011 (internal error) keepalive ping timeout; no close frame received), reconnecting in 2s
+2026-06-09 08:17:48,052  kalshi     INFO    Kalshi WS connected, subscribed: ['KXBTC15M-26JUN091130-30']
+2026-06-09 08:37:50,723  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/time "HTTP/2 200 OK"
+2026-06-09 08:37:51,011  httpx      INFO    HTTP Request: POST https://clob.polymarket.com/auth/api-key "HTTP/2 400 Bad Request"
+2026-06-09 08:37:51,011  py_clob_client_v2.http_helpers.helpers ERROR   [py_clob_client_v2] request error status=400 url=https://clob.polymarket.com/auth/api-key body={"error":"Could not create api key"}
+
+2026-06-09 08:37:51,536  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/time "HTTP/2 200 OK"
+2026-06-09 08:37:51,805  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/auth/derive-api-key "HTTP/2 200 OK"
+2026-06-09 08:38:09,691  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/time "HTTP/2 200 OK"
+2026-06-09 08:38:09,969  httpx      INFO    HTTP Request: POST https://clob.polymarket.com/auth/api-key "HTTP/2 400 Bad Request"
+2026-06-09 08:38:09,969  py_clob_client_v2.http_helpers.helpers ERROR   [py_clob_client_v2] request error status=400 url=https://clob.polymarket.com/auth/api-key body={"error":"Could not create api key"}
+
+2026-06-09 08:38:10,254  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/time "HTTP/2 200 OK"
+2026-06-09 08:38:10,531  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/auth/derive-api-key "HTTP/2 200 OK"
+2026-06-09 08:38:20,038  polymarket INFO    WS connected, subscribed to 2 tokens
+2026-06-09 08:38:20,304  kalshi     INFO    Kalshi WS connected, subscribed: ['KXBTC15M-26JUN091145-45']
+2026-06-09 08:45:00,719  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/time "HTTP/2 200 OK"
+2026-06-09 08:45:00,993  httpx      INFO    HTTP Request: POST https://clob.polymarket.com/auth/api-key "HTTP/2 400 Bad Request"
+2026-06-09 08:45:00,994  py_clob_client_v2.http_helpers.helpers ERROR   [py_clob_client_v2] request error status=400 url=https://clob.polymarket.com/auth/api-key body={"error":"Could not create api key"}
+
+2026-06-09 08:45:01,256  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/time "HTTP/2 200 OK"
+2026-06-09 08:45:01,552  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/auth/derive-api-key "HTTP/2 200 OK"
+2026-06-09 08:45:06,206  kalshi     INFO    Kalshi WS connected, subscribed: ['KXBTC15M-26JUN091145-45']
+2026-06-09 08:45:07,198  polymarket INFO    WS connected, subscribed to 2 tokens
+2026-06-09 08:46:40,069  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/time "HTTP/2 200 OK"
+2026-06-09 08:46:40,352  httpx      INFO    HTTP Request: POST https://clob.polymarket.com/auth/api-key "HTTP/2 400 Bad Request"
+2026-06-09 08:46:40,353  py_clob_client_v2.http_helpers.helpers ERROR   [py_clob_client_v2] request error status=400 url=https://clob.polymarket.com/auth/api-key body={"error":"Could not create api key"}
+
+2026-06-09 08:46:40,616  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/time "HTTP/2 200 OK"
+2026-06-09 08:46:41,548  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/auth/derive-api-key "HTTP/2 200 OK"
+2026-06-09 08:46:45,678  kalshi     INFO    Kalshi WS connected, subscribed: ['KXBTC15M-26JUN091200-00']
+2026-06-09 08:46:46,432  polymarket INFO    WS connected, subscribed to 2 tokens
+2026-06-09 08:47:20,648  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/time "HTTP/2 200 OK"
+2026-06-09 08:47:21,222  httpx      INFO    HTTP Request: POST https://clob.polymarket.com/auth/api-key "HTTP/2 400 Bad Request"
+2026-06-09 08:47:21,223  py_clob_client_v2.http_helpers.helpers ERROR   [py_clob_client_v2] request error status=400 url=https://clob.polymarket.com/auth/api-key body={"error":"Could not create api key"}
+
+2026-06-09 08:47:21,504  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/time "HTTP/2 200 OK"
+2026-06-09 08:47:21,783  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/auth/derive-api-key "HTTP/2 200 OK"
+2026-06-09 08:47:27,923  kalshi     INFO    Kalshi WS connected, subscribed: ['KXBTC15M-26JUN091200-00']
+2026-06-09 08:47:29,058  polymarket INFO    WS connected, subscribed to 2 tokens
+2026-06-09 08:54:17,894  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/time "HTTP/2 200 OK"
+2026-06-09 08:54:18,228  httpx      INFO    HTTP Request: POST https://clob.polymarket.com/auth/api-key "HTTP/2 400 Bad Request"
+2026-06-09 08:54:18,229  py_clob_client_v2.http_helpers.helpers ERROR   [py_clob_client_v2] request error status=400 url=https://clob.polymarket.com/auth/api-key body={"error":"Could not create api key"}
+
+2026-06-09 08:54:18,835  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/time "HTTP/2 200 OK"
+2026-06-09 08:54:19,603  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/auth/derive-api-key "HTTP/2 200 OK"
+2026-06-09 08:54:28,612  kalshi     INFO    Kalshi WS connected, subscribed: ['KXBTC15M-26JUN091200-00']
+2026-06-09 08:54:28,612  polymarket INFO    WS connected, subscribed to 2 tokens
+2026-06-09 09:00:09,844  polymarket INFO    WS connected, subscribed to 2 tokens
+2026-06-09 09:00:27,702  kalshi     INFO    Kalshi WS connected, subscribed: ['KXBTC15M-26JUN091215-15']
+2026-06-09 09:04:15,628  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/time "HTTP/2 200 OK"
+2026-06-09 09:04:15,920  httpx      INFO    HTTP Request: POST https://clob.polymarket.com/auth/api-key "HTTP/2 400 Bad Request"
+2026-06-09 09:04:15,921  py_clob_client_v2.http_helpers.helpers ERROR   [py_clob_client_v2] request error status=400 url=https://clob.polymarket.com/auth/api-key body={"error":"Could not create api key"}
+
+2026-06-09 09:04:17,522  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/time "HTTP/2 200 OK"
+2026-06-09 09:04:17,797  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/auth/derive-api-key "HTTP/2 200 OK"
+2026-06-09 09:04:23,519  kalshi     INFO    Kalshi WS connected, subscribed: ['KXBTC15M-26JUN091215-15']
+2026-06-09 09:04:23,956  polymarket INFO    WS connected, subscribed to 2 tokens
+2026-06-09 09:04:43,578  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/time "HTTP/2 200 OK"
+2026-06-09 09:04:43,859  httpx      INFO    HTTP Request: POST https://clob.polymarket.com/auth/api-key "HTTP/2 400 Bad Request"
+2026-06-09 09:04:43,859  py_clob_client_v2.http_helpers.helpers ERROR   [py_clob_client_v2] request error status=400 url=https://clob.polymarket.com/auth/api-key body={"error":"Could not create api key"}
+
+2026-06-09 09:04:44,138  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/time "HTTP/2 200 OK"
+2026-06-09 09:04:44,416  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/auth/derive-api-key "HTTP/2 200 OK"
+2026-06-09 09:04:54,994  polymarket INFO    WS connected, subscribed to 2 tokens
+2026-06-09 09:04:56,265  kalshi     INFO    Kalshi WS connected, subscribed: ['KXBTC15M-26JUN091215-15']
+2026-06-09 09:05:36,269  kalshi     WARNING Kalshi WS error (sent 1011 (internal error) keepalive ping timeout; no close frame received), reconnecting in 2s
+2026-06-09 09:05:40,162  kalshi     INFO    Kalshi WS connected, subscribed: ['KXBTC15M-26JUN091215-15']
+2026-06-09 09:08:55,067  polymarket WARNING WS error (sent 1011 (internal error) keepalive ping timeout; no close frame received), reconnecting in 2s
+2026-06-09 09:09:06,424  polymarket INFO    WS connected, subscribed to 2 tokens
+2026-06-09 09:09:46,428  polymarket WARNING WS error (sent 1011 (internal error) keepalive ping timeout; no close frame received), reconnecting in 2s
+2026-06-09 09:09:51,741  polymarket INFO    WS connected, subscribed to 2 tokens
+2026-06-09 09:10:31,746  polymarket WARNING WS error (sent 1011 (internal error) keepalive ping timeout; no close frame received), reconnecting in 2s
+2026-06-09 09:10:36,351  polymarket INFO    WS connected, subscribed to 2 tokens
+2026-06-09 09:11:30,792  polymarket WARNING PolyMarket Gamma API unreachable (timeout) — discovery degraded. Keeping cached markets alive via CLOB; a brand-new window can't be found until Gamma recovers.
+2026-06-09 09:11:36,364  polymarket WARNING WS error (sent 1011 (internal error) keepalive ping timeout; no close frame received), reconnecting in 2s
+2026-06-09 09:11:40,298  kalshi     WARNING Kalshi WS error (sent 1011 (internal error) keepalive ping timeout; no close frame received), reconnecting in 2s
+2026-06-09 09:11:48,706  polymarket INFO    WS connected, subscribed to 2 tokens
+2026-06-09 09:11:57,304  kalshi     WARNING Kalshi WS error (timed out during opening handshake), reconnecting in 2s
+2026-06-09 09:12:14,249  kalshi     INFO    Kalshi WS connected, subscribed: ['KXBTC15M-26JUN091215-15']
+2026-06-09 09:12:54,254  kalshi     WARNING Kalshi WS error (sent 1011 (internal error) keepalive ping timeout; no close frame received), reconnecting in 2s
+2026-06-09 09:13:10,030  kalshi     INFO    Kalshi WS connected, subscribed: ['KXBTC15M-26JUN091215-15']
+2026-06-09 09:15:14,556  polymarket INFO    WS connected, subscribed to 2 tokens
+2026-06-09 09:15:27,176  kalshi     INFO    Kalshi WS connected, subscribed: ['KXBTC15M-26JUN091230-30']
+2026-06-09 09:15:54,563  polymarket WARNING WS error (sent 1011 (internal error) keepalive ping timeout; no close frame received), reconnecting in 2s
+2026-06-09 09:35:57,363  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/time "HTTP/2 200 OK"
+2026-06-09 09:35:59,079  httpx      INFO    HTTP Request: POST https://clob.polymarket.com/auth/api-key "HTTP/2 400 Bad Request"
+2026-06-09 09:35:59,079  py_clob_client_v2.http_helpers.helpers ERROR   [py_clob_client_v2] request error status=400 url=https://clob.polymarket.com/auth/api-key body={"error":"Could not create api key"}
+
+2026-06-09 09:35:59,407  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/time "HTTP/2 200 OK"
+2026-06-09 09:35:59,733  httpx      INFO    HTTP Request: GET https://clob.polymarket.com/auth/derive-api-key "HTTP/2 200 OK"
+2026-06-09 09:36:05,605  polymarket INFO    WS connected, subscribed to 2 tokens
+2026-06-09 09:36:06,173  kalshi     INFO    Kalshi WS connected, subscribed: ['KXBTC15M-26JUN091245-45']
