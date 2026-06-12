@@ -110,6 +110,21 @@ def _usd(value: Optional[float], decimals: int = 0) -> str:
     return fmt
 
 
+def _kalshi_book_depth(km: Dict) -> Optional[float]:
+    """$ value of all resting orders on the live WS book (both sides) — the
+    Kalshi equivalent of Poly's `liquidity`. Kalshi's own liquidity_dollars
+    field is 0 for the 15m crypto series (verified on a 355k-contract window),
+    so we compute it from the book we already maintain in real time."""
+    book = km.get("book")
+    if not book:
+        return None
+    total = 0.0
+    for side in ("yes", "no"):
+        for pc, sz in (book.get(side) or {}).items():
+            total += (pc / 100.0) * sz
+    return total
+
+
 def _vol(value) -> str:
     if value is None:
         return "[dim]-[/dim]"
@@ -197,6 +212,7 @@ def _build_table(
     table.add_column("Spread",     justify="right", min_width=7)
     table.add_column("Ref / Fresh",justify="right", min_width=12)
     table.add_column("Volume",     justify="right", min_width=9)
+    table.add_column("Liquidity",  justify="right", min_width=9)
     table.add_column("Expires In", min_width=20)
 
     # Order coins by the order they appear in poly_markets; pair with Kalshi.
@@ -207,7 +223,7 @@ def _build_table(
 
     if not coins:
         table.add_row("[dim]—[/dim]", "[dim]No live 15m markets[/dim]",
-                      "", "", "", "", "", "", "")
+                      "", "", "", "", "", "", "", "")
 
     for i, coin in enumerate(coins):
         if i:
@@ -226,6 +242,7 @@ def _build_table(
                 _spread_str(pm.get("yes_bid"), pm.get("yes_ask")),
                 _freshness(pm.get("last_update", 0)),
                 _vol(pm.get("volume")),
+                _vol(pm.get("liquidity")),   # resting book depth $ (live)
                 _expiry(pm.get("end_date", "")),
             )
         if km:
@@ -243,6 +260,7 @@ def _build_table(
                 _spread_str(bid, ask),
                 _usd(km.get("floor_strike"), 2),
                 _vol(km.get("volume")),
+                _vol(_kalshi_book_depth(km)),   # live WS book depth $
                 _expiry(km.get("close_time", "")),
             )
 
