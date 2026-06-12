@@ -242,6 +242,9 @@ class ArbExecutor:
         # completed (caps directional risk while waiting for the gap to reverse).
         self.box_max_open = int(os.getenv("ARB_BOX_MAX_OPEN", str(self.contracts)))
         self._box: dict = {}   # window key → {"PY_KN": contracts, "PN_KY": contracts}
+        # Guards _box mutations: the maker watcher credits pairs from its own
+        # thread while the main loop reads/writes the same tallies.
+        self._box_lock = threading.Lock()
         # Live-BTC-position box scaler: a split is only possible if the close lands
         # in the [Poly_start, Kalshi_start] band. Once live BTC (Pyth, real-time)
         # has moved DECISIVELY outside that band (by ≥ SAFE_MARGIN $) and we're in
@@ -354,6 +357,9 @@ class ArbExecutor:
         self.maker_fee       = float(os.getenv("ARB_MAKER_FEE", "0"))
         self.maker_wait_secs = float(os.getenv("ARB_MAKER_WAIT_SECS", "20"))
         self.maker_improve   = float(os.getenv("ARB_MAKER_IMPROVE", "0.01"))
+        self._maker_priced = False   # set per-evaluate: this opp gated at maker prices
+        self._maker_open: set = set()   # (window key, direction) with a LIVE resting
+                                        # maker order — blocks duplicate stacking
         # Extra-aggressive buffer for the COMPLETING leg (the one placed SECOND
         # in kalshi_first / poly_first). Once the first leg has filled, the edge
         # is already banked — failing to complete costs an unwind round-trip or
@@ -487,9 +493,10 @@ class ArbExecutor:
     def evaluate(self, poly: Optional[Dict], kalshi: Optional[Dict]) -> Optional[Opportunity]:
         if not poly or not kalshi:
             return self._reject("no_market")
+        # NOTE: the circuit-breaker halt is enforced where exposure is OPENED
+        # (below), not here — a halt must never block box COMPLETIONS or
+        # sell-exits, which REDUCE the risk of positions we already hold.
         self._roll_day()
-        if self.halted:
-            return self._reject("halted", self.halt_reason)
 
         # YES mids decide direction; asks are the executable entry prices.
         poly_yes_mid   = poly.get("yes_price")
@@ -507,13 +514,26 @@ class ArbExecutor:
         # bid (best bid + improve, capped 1¢ below the ask so post-only can
         # never cross) — not ask + slip. The gate then sees maker economics;
         # _pair_cost applies the maker fee instead of the taker formula.
+        # ONLY for entries that would OPEN exposure: a gap-reversal COMPLETION
+        # executes through _hedge_box as a TAKER, so gating it on maker prices
+        # would fire on phantom edges and lock losses — completions keep the
+        # real taker asks.
+        self._maker_priced = False
         if self.kalshi_maker:
-            kalshi_no_bid = round(1.0 - kalshi_yes_ask, 4)   # NO bid ≈ 1 − yes_ask
-            k_yes_maker = round(max(0.01, min(kalshi_yes_bid + self.maker_improve,
-                                              kalshi_yes_ask - 0.01)), 4)
-            k_no_maker  = round(max(0.01, min(kalshi_no_bid + self.maker_improve,
-                                              kalshi_no_ask - 0.01)), 4)
-            kalshi_yes_ask, kalshi_no_ask = k_yes_maker, k_no_maker
+            would_complete = False
+            if self.box_mode:
+                direction_pre = "PY_KN" if poly_yes_mid <= kalshi_yes_mid else "PN_KY"
+                opp_pre = "PN_KY" if direction_pre == "PY_KN" else "PY_KN"
+                box_pre = self._box.get(self._key(poly, kalshi), {"PY_KN": 0, "PN_KY": 0})
+                would_complete = box_pre[opp_pre] - box_pre[direction_pre] > 0
+            if not would_complete:
+                self._maker_priced = True
+                kalshi_no_bid = round(1.0 - kalshi_yes_ask, 4)   # NO bid ≈ 1 − yes_ask
+                k_yes_maker = round(max(0.01, min(kalshi_yes_bid + self.maker_improve,
+                                                  kalshi_yes_ask - 0.01)), 4)
+                k_no_maker  = round(max(0.01, min(kalshi_no_bid + self.maker_improve,
+                                                  kalshi_no_ask - 0.01)), 4)
+                kalshi_yes_ask, kalshi_no_ask = k_yes_maker, k_no_maker
 
         # Direction is fixed by price: BUY YES on the lower-YES platform, BUY NO
         # on the higher-YES platform. (Which leg is lead vs cover is decided
@@ -592,9 +612,12 @@ class ArbExecutor:
             opp_dir = "PN_KY" if direction == "PY_KN" else "PY_KN"
             net_exposed = box[direction] - box[opp_dir]
             # net_exposed < 0 → this entry COMPLETES the box (reduces risk) and is
-            # ALWAYS allowed. net_exposed >= 0 → it OPENS / extends one-sided
-            # exposure, which is what we throttle to stop last-minutes churn.
+            # ALWAYS allowed — even under a circuit-breaker halt. net_exposed >= 0
+            # → it OPENS / extends one-sided exposure, which is what we throttle.
             if net_exposed >= 0:
+                if self.halted:
+                    return self._reject("halted",
+                                        f"{self.halt_reason} (opens blocked; completions allowed)")
                 secs = self._secs_to_close(poly, kalshi)
                 cap = self._box_cap(key, poly, kalshi, secs)   # live-BTC scaler
                 if net_exposed >= cap:
@@ -608,6 +631,9 @@ class ArbExecutor:
                 # the balance committed, even when the gap keeps flipping.
                 if self._box_opens.get(key, 0) >= self.max_orders:
                     return self._reject("max_orders", f"{self.max_orders} box opens this window")
+        elif self.halted:
+            # Non-box entries always OPEN exposure → fully blocked under a halt.
+            return self._reject("halted", self.halt_reason)
         elif self._entries(poly, kalshi) >= self.max_orders:
             # Per-window cap reached. Resets next window (key changes on rollover).
             return self._reject("max_orders", f"{self.max_orders}/market this window")
@@ -654,6 +680,9 @@ class ArbExecutor:
         """
         if not self.box_mode or self.box_force_secs <= 0:
             return
+        # Hedge/completion legs execute as TAKER — don't let a maker-priced
+        # gate from the last evaluate() leak into _pair_cost here.
+        self._maker_priced = False
         for coin, poly in pby.items():
             kalshi = kby.get(coin)
             if not poly or not kalshi:
@@ -857,13 +886,18 @@ class ArbExecutor:
             except Exception:
                 k_sold = 0
         residual = poly_sold - k_sold
+        # Decrement only the FULLY exited pairs (k_sold). A residual (poly sold
+        # but its Kalshi leg unsold) stays in the tally: the force-complete
+        # hedge then still buys it a Kalshi-side lock (the now-pointless Poly
+        # quarter costs a few ¢ — cheap vs an untracked 50/50 ride to $0).
         box = self._box.get(key, {"PY_KN": 0, "PN_KY": 0})
-        box[direction] = max(0, box[direction] - poly_sold)
-        self._box[key] = box
+        with self._box_lock:
+            box[direction] = max(0, box[direction] - k_sold)
+            self._box[key] = box
 
         ts = clock.now_utc().astimezone(ET).strftime("%Y-%m-%d %I:%M:%S %p ET")
-        warn = (f"  ⚠ {residual} {k_side.upper()} Kalshi unsold → rides (hedgeable later)"
-                if residual > 0 else "")
+        warn = (f"  ⚠ {residual} {k_side.upper()} Kalshi unsold → kept in tally for the "
+                f"defensive hedge" if residual > 0 else "")
         line = (f"[EXIT {coin}] {ts}  ({secs_left:.0f}s left)  gap reversed → SOLD "
                 f"{direction} ×{poly_sold} (poly ≥{p_min:.2f} / kalshi ≥{k_min_c}¢) "
                 f"≈ ${proceeds:.2f}/ct vs buy-complete ${1.0 + opp.edge:.2f}/ct "
@@ -1253,7 +1287,11 @@ class ArbExecutor:
                     return px
         except Exception:
             pass
-        return px        # last known (may be None)
+        # Last known price — but never older than ~30s: a stale "outside the
+        # band" reading must not keep the safe-boost on after a reversal.
+        if px is not None and (time.time() - ts) > 30.0:
+            return None
+        return px
 
     def _box_cap(self, key, poly: Dict, kalshi: Dict, secs_left: Optional[float]) -> int:
         """Effective one-sided cap for THIS window. A split is only possible if the
@@ -1406,6 +1444,15 @@ class ArbExecutor:
         watcher (hedge per fill, cancel remainder at deadline). Returns the
         execute()-style result dict; bookkeeping for async fills happens in
         _credit_maker_pair, NOT in execute()'s reconcile."""
+        mk = (key, opp.direction)
+        if mk in self._maker_open:
+            # A resting maker order's exposure isn't in the box tally yet, so
+            # the headroom gate can't see it — without this guard every tick
+            # would stack another resting order (up to MAX_ORDERS × qty).
+            self._reject("maker_pending", f"{opp.direction} maker order already resting")
+            return {"poly": {"status": "SKIPPED (maker order already resting)"},
+                    "kalshi": {"status": "SKIPPED (maker_pending)"},
+                    "filled": 0, "trade_id": trade_id}
         px_c = max(1, min(99, int(round(kalshi_leg.ask * 100))))
         res = self._kalshi.place_limit_buy(
             ticker=kalshi_leg.ticker, side=kalshi_leg.side, count=qty,
@@ -1431,6 +1478,7 @@ class ArbExecutor:
             return {"poly": {"status": "SKIPPED (maker order not resting)"},
                     "kalshi": res, "filled": 0, "trade_id": trade_id}
 
+        self._maker_open.add(mk)
         self._maker_watch(key, coin, poly, kalshi, opp, poly_leg, kalshi_leg,
                           qty, res["order_id"], trade_id, secs_left)
         return {"poly": {"status": "PENDING (maker watch)"}, "kalshi": res,
@@ -1462,8 +1510,9 @@ class ArbExecutor:
         credit block at the end of execute(): box tally, per-window caps,
         settlement record, ledger line."""
         if self.box_mode:
-            box = self._box.setdefault(key, {"PY_KN": 0, "PN_KY": 0})
-            box[opp.direction] += n
+            with self._box_lock:
+                box = self._box.setdefault(key, {"PY_KN": 0, "PN_KY": 0})
+                box[opp.direction] += n
         self._completed_pairs += 1
         self._orders_by_window[key] = self._orders_by_window.get(key, 0) + 1
         self._bal_ts = 0.0
@@ -1497,37 +1546,80 @@ class ArbExecutor:
         fill that raced the cancel."""
         horizon = (secs_left - 30.0) if secs_left is not None else self.maker_wait_secs
         deadline = time.time() + max(3.0, min(self.maker_wait_secs, horizon))
+        # The Poly hedge limit _place_leg will use — needed for the $1-min batch.
+        poly_lim = min(0.99, poly_leg.ask + self._leg_slip("poly", completing=True))
 
         def loop():
             hedged = 0          # kalshi fills already hedged or unwound
+            seen = 0            # max fill count observed (monotone)
+            got_read = False    # at least one successful fill-state read
             cancelled = False
-            while True:
+            try:
+                while True:
+                    try:
+                        f = self._kalshi.order_filled_count(kalshi_leg.ticker, order_id, qty)
+                    except Exception:
+                        f = None
+                    if f is not None:
+                        got_read = True
+                        seen = max(seen, min(int(f), qty))
+                    pend = seen - hedged
+                    if pend >= 1:
+                        # Polymarket enforces a $1 minimum order — BATCH dribble
+                        # fills until the hedge is placeable. The final pass
+                        # (after cancel) hedges what it can; a remainder too
+                        # small to ever hedge is unwound, not left naked.
+                        if pend * poly_lim >= POLY_MIN_USDC:
+                            self._maker_hedge_fill(key, coin, poly, kalshi, opp,
+                                                   poly_leg, kalshi_leg, pend, trade_id)
+                            hedged = seen
+                        elif cancelled:
+                            self._unwind_naked_kalshi(coin, kalshi_leg, pend, 0, seen)
+                            hedged = seen
+                    if cancelled:
+                        if not got_read:
+                            # Every poll failed: fills are UNKNOWN, not zero.
+                            # The cancel landed (or no-opped on an executed
+                            # order) but any real fills are unhedged.
+                            self._log_event(
+                                f"[MAKER {coin}] ⚠ #{trade_id} fill state UNKNOWN "
+                                f"(all polls failed) — canceled blind; CHECK "
+                                f"{kalshi_leg.ticker} for naked fills MANUALLY")
+                        elif seen < 1:
+                            self._log_event(f"[MAKER {coin}] #{trade_id} no fill in "
+                                            f"{self.maker_wait_secs:.0f}s — canceled")
+                        break
+                    if time.time() >= deadline:
+                        try:
+                            self._kalshi.cancel_order(order_id)
+                        except Exception:
+                            pass
+                        cancelled = True      # one last poll catches a race fill
+                        time.sleep(1.0)
+                        continue
+                    time.sleep(max(1.0, self.unwind_wait_poll))
+            except Exception as e:
+                self._log_event(f"[MAKER {coin}] #{trade_id} watcher error: {e} "
+                                f"(hedged {hedged}/{seen}) — canceling order")
+                # Best-effort final reconcile: a fill that landed just before
+                # the crash must still be hedged or unwound, not stranded.
                 try:
                     f = self._kalshi.order_filled_count(kalshi_leg.ticker, order_id, qty)
+                    if f is not None and min(int(f), qty) > hedged:
+                        self._maker_hedge_fill(key, coin, poly, kalshi, opp,
+                                               poly_leg, kalshi_leg,
+                                               min(int(f), qty) - hedged, trade_id)
                 except Exception:
-                    f = None
-                filled = hedged if f is None else max(hedged, min(int(f), qty))
-                if filled > hedged:
-                    # All new fills are consumed: matched → credited, the rest
-                    # unwound inside _maker_hedge_fill. Never re-processed.
-                    self._maker_hedge_fill(key, coin, poly, kalshi, opp,
-                                           poly_leg, kalshi_leg,
-                                           filled - hedged, trade_id)
-                    hedged = filled
-                if cancelled:
-                    if hedged < 1:
-                        self._log_event(f"[MAKER {coin}] #{trade_id} no fill in "
-                                        f"{self.maker_wait_secs:.0f}s — canceled")
-                    break
-                if time.time() >= deadline:
+                    pass
+            finally:
+                # ALWAYS release the pending slot and never leave the order
+                # resting unwatched — a watcher crash must not strand it.
+                if not cancelled:
                     try:
                         self._kalshi.cancel_order(order_id)
                     except Exception:
                         pass
-                    cancelled = True          # one last poll catches a race fill
-                    time.sleep(1.0)
-                    continue
-                time.sleep(max(1.0, self.unwind_wait_poll))
+                self._maker_open.discard((key, opp.direction))
 
         threading.Thread(target=loop, daemon=True).start()
 
@@ -1552,6 +1644,16 @@ class ArbExecutor:
             opp_dir = "PN_KY" if opp.direction == "PY_KN" else "PY_KN"
             net_opp = box[opp_dir] - box[opp.direction]   # outstanding opposite exposure
             if net_opp > 0:
+                if self._maker_priced:
+                    # The gate priced this opp as a maker OPEN, but the box
+                    # flipped to a completion in between (an async maker credit
+                    # landed). Completing executes as TAKER — acting on the
+                    # maker-priced edge would be a phantom. Skip; the next tick
+                    # re-gates it with taker prices.
+                    self._reject("box_changed", "maker-priced opp became a completion")
+                    return {"poly": {"status": "SKIPPED (box changed — re-gating)"},
+                            "kalshi": {"status": "SKIPPED (box changed)"},
+                            "filled": 0, "trade_id": trade_id}
                 # Gap reversed → realize the locked profit. Preferred: SELL the
                 # held pair (same profit, capital back NOW — see box_exit_sell);
                 # fallback / default: COMPLETE the box by buying the opposite
@@ -1609,6 +1711,27 @@ class ArbExecutor:
             self._reject("no_balance", self.pause_reason)
             return {"poly": {"status": f"SKIPPED (paused — {self.pause_reason})"},
                     "kalshi": {"status": "SKIPPED (paused — insufficient balance)"},
+                    "filled": 0, "trade_id": trade_id}
+
+        # Per-trade affordability (TTL-cached balance reads — no API call per
+        # tick). The window-level check alone reserves for ONE trade; a drained
+        # balance mid-window otherwise slips through: Poly fills, Kalshi rejects
+        # insufficient_balance → naked Poly.
+        if not self.dry_run:
+            ok, why = self._ensure_balances(poly_leg, kalshi_leg, qty)
+            if not ok:
+                self._reject("no_balance", why)
+                return {"poly": {"status": f"SKIPPED (no balance — {why})"},
+                        "kalshi": {"status": "SKIPPED (no balance)"},
+                        "filled": 0, "trade_id": trade_id}
+
+        # A maker order for this window+direction is already resting → reject
+        # BEFORE the open-budget increment below, or a single 20s resting order
+        # would burn the whole ARB_MAX_ORDERS budget in a few ticks.
+        if self.kalshi_maker and (key, opp.direction) in self._maker_open:
+            self._reject("maker_pending", f"{opp.direction} maker order already resting")
+            return {"poly": {"status": "SKIPPED (maker order already resting)"},
+                    "kalshi": {"status": "SKIPPED (maker_pending)"},
                     "filled": 0, "trade_id": trade_id}
 
         # Count this placement attempt toward the per-window cap NOW (before
@@ -1694,7 +1817,8 @@ class ArbExecutor:
         # Credit the box tally only with the matched pairs (both legs on).
         box_note = ""
         if self.box_mode and pair_done:
-            box[opp.direction] += matched
+            with self._box_lock:
+                box[opp.direction] += matched
             boxed   = min(box["PY_KN"], box["PN_KY"])
             exposed = abs(box["PY_KN"] - box["PN_KY"])
             # Live disagreement exposure: every one-sided (un-boxed) pair in THIS
@@ -1970,8 +2094,10 @@ class ArbExecutor:
         # Reserve the WORST-CASE Kalshi spend — the order's limit is ask + the
         # exact buffer _place_leg will use (incl. the completing floor in
         # poly_first). Under-reserving here lets the gate pass, Poly fill, then
-        # Kalshi reject for funds → naked Poly.
-        kalshi_slip  = self._leg_slip("kalshi", completing=self.order_mode == "poly_first")
+        # Kalshi reject for funds → naked Poly. Maker lead: pays exactly its
+        # posted bid (leg.ask is already the maker price) — no buffer.
+        kalshi_slip  = 0.0 if self.kalshi_maker else \
+            self._leg_slip("kalshi", completing=self.order_mode == "poly_first")
         kalshi_pc    = max(1, min(99, int(round((kalshi_leg.ask + kalshi_slip) * 100))))
         kalshi_need  = qty * kalshi_pc + estimate_fee_cents(kalshi_pc, qty)   # cents
 
@@ -2060,9 +2186,11 @@ class ArbExecutor:
         ACTUAL fee (rounded up to whole cents). Single source of truth for cost,
         used by the edge gate, the trade log, and settlement P&L."""
         kalshi_ask = yes_leg.ask if yes_leg.platform == "kalshi" else no_leg.ask
-        if self.kalshi_maker:
+        if self._maker_priced:
             # Maker fill: no taker formula. ARB_MAKER_FEE flat rate (0 today),
             # same p(1−p) shape if ever nonzero, rounded up like Kalshi does.
+            # (_maker_priced — NOT kalshi_maker — so completion gates, which
+            # execute as taker, keep the taker fee.)
             fee = (math.ceil(self.maker_fee * qty * kalshi_ask * (1 - kalshi_ask) * 100) / 100.0
                    if self.maker_fee > 0 else 0.0)
         else:
@@ -2078,8 +2206,9 @@ class ArbExecutor:
         if platform == "poly":
             base = self.slippage
         else:
-            if self.kalshi_maker and not completing:
-                return 0.0          # maker lead pays exactly its posted bid
+            # NOTE: no maker special-case here — the maker lead never goes
+            # through _place_leg (it posts leg.ask directly, post-only), while
+            # the box-HEDGE path does and must keep its full taker buffer.
             base = self.kalshi_max_slip if self.kalshi_market else self.slippage
         return max(base, self.cover_slippage) if completing else base
 
@@ -2206,11 +2335,13 @@ class ArbExecutor:
         poly_fill   = _poly_fill_price(poly_res)
         kalshi_fill = _kalshi_fill_price(kalshi_res)
         # The limit each order was SENT with — exactly what _place_leg uses
-        # (the second-placed leg carries the completing floor).
+        # (the second-placed leg carries the completing floor; a maker lead
+        # posts exactly leg.ask).
         poly_sent   = min(0.99, poly_leg.ask +
                           self._leg_slip("poly", completing=self.order_mode == "kalshi_first"))
-        kalshi_sent = min(0.99, kalshi_leg.ask +
-                          self._leg_slip("kalshi", completing=self.order_mode == "poly_first"))
+        kslip       = 0.0 if self.kalshi_maker else \
+            self._leg_slip("kalshi", completing=self.order_mode == "poly_first")
+        kalshi_sent = min(0.99, kalshi_leg.ask + kslip)
 
         def px(leg, sent, fill):
             if fill is None:

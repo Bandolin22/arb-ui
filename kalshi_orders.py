@@ -156,7 +156,15 @@ class KalshiOrderClient:
             print(f"{tag} REJECTED {r.status_code}: {r.text[:160]}")
             return {"status": "REJECTED", "filled": 0, "code": r.status_code, "error": r.text[:200]}
         except requests.RequestException as e:
-            print(f"{tag} ERROR: {e}")
+            print(f"{tag} ERROR: {e} — reconciling (the POST may have landed)")
+            # A timed-out POST may have LANDED: without this, a live resting
+            # order (e.g. the maker lead) would be orphaned — unwatched,
+            # uncanceled, filling later as an untracked naked leg.
+            rec = self._recover_timed_out_order(ticker, body["client_order_id"],
+                                                int(count), cancel_remainder=False,
+                                                tag=tag)
+            if rec is not None:
+                return rec
             return {"status": "FAILED", "filled": 0, "error": str(e)}
 
     # ------------------------------------------------------------------
@@ -314,19 +322,55 @@ class KalshiOrderClient:
         return None
 
     def order_filled_count(self, ticker: str, order_id: str, count: int) -> Optional[int]:
-        """Contracts filled so far for a specific resting `order_id` on `ticker`.
-        Returns the filled count if the order is found, else None (not found / API
-        error → caller must treat as UNKNOWN, never assume filled)."""
+        """Contracts ACTUALLY filled so far for `order_id`. None = unknown (API
+        error / not found) — the caller must never assume filled.
+
+        Trusts only EXPLICIT evidence: a fill_count field, or unambiguous
+        status semantics (executed = all; resting = initial − remaining).
+        NEVER infers fills from remaining_count on any other status: a
+        CANCELED order reports remaining 0, and `requested − remaining` would
+        fabricate a full fill — that exact inference made the maker watcher
+        buy a Poly hedge against a maker order that never filled."""
+        o = None
         try:
-            r = self._session.get(f"{KALSHI_BASE}/portfolio/orders",
-                                  params={"ticker": ticker, "limit": 100}, timeout=10)
-            orders = r.json().get("orders", []) if r.status_code == 200 else []
+            # By-id endpoint first — returns the order in EVERY status
+            # (resting, executed, canceled), unlike the resting-orders list.
+            r = self._session.get(f"{KALSHI_BASE}/portfolio/orders/{order_id}",
+                                  timeout=10)
+            if r.status_code == 200:
+                o = (r.json() or {}).get("order") or {}
         except requests.RequestException:
+            o = None
+        if not o:
+            try:
+                r = self._session.get(f"{KALSHI_BASE}/portfolio/orders",
+                                      params={"ticker": ticker, "limit": 100}, timeout=10)
+                for cand in (r.json().get("orders", []) if r.status_code == 200 else []):
+                    if cand.get("order_id") == order_id:
+                        o = cand
+                        break
+            except requests.RequestException:
+                return None
+        if not o:
             return None
-        for o in orders:
-            if o.get("order_id") == order_id:
-                return _filled_from_order(o, count)
-        return None
+        fc = _fill_count(o)
+        if fc:
+            return min(int(count), fc)
+        status = (o.get("status") or "").lower()
+        if status == "executed":
+            return int(count)
+        if status == "resting":
+            for ik, rk in (("initial_count", "remaining_count"),
+                           ("initial_count_fp", "remaining_count_fp")):
+                ic, rc = o.get(ik), o.get(rk)
+                if ic is not None and rc is not None:
+                    try:
+                        return max(0, min(int(count),
+                                          int(round(float(ic))) - int(round(float(rc)))))
+                    except (TypeError, ValueError):
+                        pass
+            return 0
+        return 0    # canceled/other with no explicit fill evidence → 0 filled
 
     def order_remaining(self, ticker: str, order_id: str) -> Optional[int]:
         """Contracts STILL resting (unfilled) for `order_id`. 0 = fully filled,
