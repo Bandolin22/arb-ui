@@ -223,6 +223,13 @@ class ArbExecutor:
         # EDGE_GAP_K=0 → fixed threshold (unchanged behaviour).
         self.edge_gap_k  = float(os.getenv("ARB_EDGE_GAP_K", "0"))
         self.edge_max    = max(self.edge, float(os.getenv("ARB_EDGE_MAX", "0.15")))
+        # Fat-edge cap: REJECT entries whose edge EXCEEDS this (0 = off). An edge
+        # far past the venues' normal spread is not free money — it's the market
+        # pricing in settlement disagreement (the venues resolve on different
+        # references, and a wide cross-venue gap is the split signal itself).
+        # Log data: realized P&L inverts above ~8¢ (8–12¢ → −1.1¢/ct, ≥12¢ →
+        # −5.7¢/ct; the fattest edges were all disagreements).
+        self.edge_cap    = float(os.getenv("ARB_EDGE_CAP", "0.10"))
         self.contracts   = int(os.getenv("ARB_CONTRACTS", "5"))           # hedge size (contracts)
         self.bet_usdc    = float(os.getenv("ARB_BET_USDC", "0"))          # if >0, size by $ instead
         # Which leg is the "lead": auto/higher = larger ask, lower = smaller ask,
@@ -292,6 +299,13 @@ class ArbExecutor:
         self.kalshi_market   = os.getenv("ARB_KALSHI_MARKET", "1").strip().lower() \
                                  not in ("0", "false", "no", "off")
         self.kalshi_max_slip = float(os.getenv("ARB_KALSHI_MAX_SLIP", "0.10"))
+        # Extra-aggressive buffer for the COMPLETING leg (the one placed SECOND
+        # in kalshi_first / poly_first). Once the first leg has filled, the edge
+        # is already banked — failing to complete costs an unwind round-trip or
+        # a naked ride, both worse than paying a few extra cents to cross. Used
+        # as a FLOOR over the normal buffer (never lowers it); the first leg
+        # keeps the tight normal buffer. No effect in parallel mode.
+        self.cover_slippage  = float(os.getenv("ARB_COVER_SLIPPAGE", "0.04"))
         # If the Kalshi hedge under-fills after Poly is bought, SELL the unmatched
         # Poly back so we never hold a naked leg ("both or neither"). 1 = unwind
         # (default); 0 = keep the naked Poly and just flag it.
@@ -421,6 +435,11 @@ class ArbExecutor:
         if edge < req_edge:
             tag = f" (gap-adj)" if req_edge > self.edge + 1e-9 else ""
             return self._reject("sub_edge", f"{edge*100:.1f}¢ < {req_edge*100:.1f}¢{tag}")
+        # Too-good-to-be-true gate: a fat edge means the venues disagree about
+        # the window — the gap prices split risk, not profit (see edge_cap).
+        if 0 < self.edge_cap < edge:
+            return self._reject("edge_cap",
+                                f"{edge*100:.1f}¢ > {self.edge_cap*100:.1f}¢ (split risk)")
 
         # ── From here it WOULD be an arb; report exactly which guard blocks it ──
         # Avoid the high-fee price band on EITHER leg's executable price.
@@ -1125,7 +1144,7 @@ class ArbExecutor:
             return ({"status": "SKIPPED (kalshi unfilled — Poly not placed)"}, 0.0,
                     kalshi_res, 0)
         try:
-            poly_res, poly_shares = self._place_leg(poly_leg, kfilled)
+            poly_res, poly_shares = self._place_leg(poly_leg, kfilled, completing=True)
         except Exception as e:
             poly_res, poly_shares = {"status": f"ERROR ({e})"}, 0.0
         return poly_res, poly_shares, kalshi_res, kfilled
@@ -1147,7 +1166,7 @@ class ArbExecutor:
         # don't over-trade. Any excess Poly (pf − matched) is unwound by reconcile.
         kqty = min(pf, qty)
         try:
-            kalshi_res, kfilled = self._place_leg(kalshi_leg, kqty)
+            kalshi_res, kfilled = self._place_leg(kalshi_leg, kqty, completing=True)
         except Exception as e:
             kalshi_res, kfilled = {"status": f"ERROR ({e})", "filled": 0}, 0
         return poly_res, poly_shares, kalshi_res, kfilled
@@ -1570,12 +1589,14 @@ class ArbExecutor:
         """
         self._refresh_balances()
 
-        poly_price   = min(0.99, poly_leg.ask + self.slippage)
+        poly_price   = min(0.99, poly_leg.ask +
+                           self._leg_slip("poly", completing=self.order_mode == "kalshi_first"))
         poly_need    = max(POLY_MIN_USDC, qty * poly_price)
-        # Reserve the WORST-CASE Kalshi spend — the market order's limit is
-        # ask + kalshi_max_slip, not ask + slippage. Under-reserving here lets the
-        # gate pass, Poly fill, then Kalshi reject for funds → naked Poly.
-        kalshi_slip  = self.kalshi_max_slip if self.kalshi_market else self.slippage
+        # Reserve the WORST-CASE Kalshi spend — the order's limit is ask + the
+        # exact buffer _place_leg will use (incl. the completing floor in
+        # poly_first). Under-reserving here lets the gate pass, Poly fill, then
+        # Kalshi reject for funds → naked Poly.
+        kalshi_slip  = self._leg_slip("kalshi", completing=self.order_mode == "poly_first")
         kalshi_pc    = max(1, min(99, int(round((kalshi_leg.ask + kalshi_slip) * 100))))
         kalshi_need  = qty * kalshi_pc + estimate_fee_cents(kalshi_pc, qty)   # cents
 
@@ -1668,12 +1689,27 @@ class ArbExecutor:
         return round(qty * yes_leg.ask + qty * no_leg.ask + fee, 4)
 
     # ------------------------------------------------------------------
-    def _place_leg(self, leg: Leg, qty: int, kalshi_book_ask: Optional[int] = None) -> tuple:
+    def _leg_slip(self, platform: str, completing: bool = False) -> float:
+        """Price buffer added to a leg's ask. The COMPLETING leg (placed second,
+        after the other leg already filled) gets at least cover_slippage — at
+        that point failing to fill costs an unwind or a naked ride, so we cross
+        harder. The first leg keeps the tight normal buffer."""
+        if platform == "poly":
+            base = self.slippage
+        else:
+            base = self.kalshi_max_slip if self.kalshi_market else self.slippage
+        return max(base, self.cover_slippage) if completing else base
+
+    def _place_leg(self, leg: Leg, qty: int, kalshi_book_ask: Optional[int] = None,
+                   completing: bool = False) -> tuple:
         """Place one leg; return (result_dict, filled).
 
         `kalshi_book_ask` (cents): the live ask the WS-book gate just read for the
         Kalshi leg. Passed straight to the order so it doesn't re-fetch via REST
         and second-guess a gate that already approved the trade.
+
+        `completing`: this leg is placed SECOND (the other leg already filled),
+        so its buffer is floored at ARB_COVER_SLIPPAGE (see _leg_slip).
 
         For the Poly leg, `filled` is the ACTUAL shares bought (FAK can partial-
         fill), read from the order's filled_size — NOT the requested qty — so the
@@ -1683,7 +1719,7 @@ class ArbExecutor:
         Order price = live ask + ARB_SLIPPAGE (how aggressively we cross the
         book). Capped at 0.99 / 99¢.
         """
-        max_price = min(0.99, leg.ask + self.slippage)
+        max_price = min(0.99, leg.ask + self._leg_slip(leg.platform, completing))
         if leg.platform == "poly":
             # Buy by EXACT share count, not USDC. A USDC-amount market order spends
             # the whole budget, so a cheaper-than-limit fill OVER-buys (wanted 4,
@@ -1707,10 +1743,9 @@ class ArbExecutor:
                 # price ≤ that ceiling; any remainder is canceled (never left
                 # resting → no naked leg). A move past the ceiling under-fills
                 # (caught by naked handling) instead of chasing a runaway price.
-                cap = min(0.99, leg.ask + self.kalshi_max_slip)
                 res = self._kalshi.place_market_buy(
                     ticker=leg.ticker, side=leg.side, count=qty,
-                    max_price_cents=int(round(cap * 100)), label=f"{leg.role}",
+                    max_price_cents=int(round(max_price * 100)), label=f"{leg.role}",
                     book_ask_cents=kalshi_book_ask,
                     # KALSHI_FIRST is always immediate-or-cancel: Kalshi is the FIRST
                     # leg and Poly is sized to its fill, so a resting remainder could
@@ -1787,10 +1822,12 @@ class ArbExecutor:
         kalshi_leg = opp.lead if opp.lead.platform == "kalshi" else opp.cover
         poly_fill   = _poly_fill_price(poly_res)
         kalshi_fill = _kalshi_fill_price(kalshi_res)
-        # The limit each order was SENT with — exactly what _place_leg uses.
-        poly_sent   = min(0.99, poly_leg.ask + self.slippage)
-        kslip       = self.kalshi_max_slip if self.kalshi_market else self.slippage
-        kalshi_sent = min(0.99, kalshi_leg.ask + kslip)
+        # The limit each order was SENT with — exactly what _place_leg uses
+        # (the second-placed leg carries the completing floor).
+        poly_sent   = min(0.99, poly_leg.ask +
+                          self._leg_slip("poly", completing=self.order_mode == "kalshi_first"))
+        kalshi_sent = min(0.99, kalshi_leg.ask +
+                          self._leg_slip("kalshi", completing=self.order_mode == "poly_first"))
 
         def px(leg, sent, fill):
             if fill is None:
