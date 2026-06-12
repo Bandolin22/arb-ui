@@ -27,6 +27,7 @@ import clock
 log = logging.getLogger("polymarket")
 
 GAMMA_BASE = "https://gamma-api.polymarket.com"
+DATA_BASE  = "https://data-api.polymarket.com"
 CLOB_BASE  = "https://clob.polymarket.com"
 CLOB_WS    = "wss://ws-subscriptions-clob.polymarket.com/ws/market"
 POLY_WEB   = "https://polymarket.com/event"
@@ -88,30 +89,54 @@ def _gamma_get(path: str, params: dict, timeout: float = 12.0, retries: int = 1)
 # ---------------------------------------------------------------------------
 
 def refresh_volumes(markets: List[Dict]) -> None:
-    """Re-fetch the running volume for each market from the Gamma API in-place.
+    """Refresh volume + liquidity for each market in-place (every ~30 s).
 
-    Called periodically (every ~30 s) since PolyMarket's WebSocket does not
-    expose a reliable cumulative volume field — only per-trade sizes which
-    require error-prone accumulation.
+    Gamma's cumulative `volume` LAGS during the live window (verified: a
+    window 10 min in reported $16 while its trade tape held $2,500+; the full
+    $45k only appeared after close), so the LIVE volume is taken from the
+    data-api trade tape instead — every trade on a window-market belongs to
+    its own window, so summing the tape IS the market's volume. Gamma still
+    supplies `liquidity` (resting book depth, live) and a volume floor that
+    self-corrects after close. Both values only ever ratchet UP via max(), so
+    a failed fetch can't shrink them; the WS doesn't carry either field.
     """
-    if _gamma_circuit_open():
-        return   # Gamma is down — don't hang on volume refresh
     for market in markets:
         condition_id = market.get("id")
         if not condition_id:
             continue
+        if not _gamma_circuit_open():
+            try:
+                resp = _session.get(
+                    f"{GAMMA_BASE}/markets",
+                    params={"condition_ids": condition_id},
+                    timeout=8,
+                )
+                resp.raise_for_status()
+                data = resp.json()
+                if data:
+                    vol = _to_float(data[0].get("volume"))
+                    if vol is not None:
+                        market["volume"] = max(vol, market.get("volume") or 0.0)
+                    liq = _to_float(data[0].get("liquidity"))
+                    if liq is not None:
+                        market["liquidity"] = liq
+            except Exception:
+                pass
+        # TRUE live volume: sum the trade tape. Capped at 500 trades — enough
+        # to clear any sane ARB_MIN_POLY_VOLUME floor; a truncated tape only
+        # UNDER-counts (the guard stays conservative, never optimistic).
         try:
             resp = _session.get(
-                f"{GAMMA_BASE}/markets",
-                params={"condition_ids": condition_id},
-                timeout=8,
+                f"{DATA_BASE}/trades",
+                params={"market": condition_id, "limit": 500},
+                timeout=6,
             )
             resp.raise_for_status()
-            data = resp.json()
-            if data:
-                vol = _to_float(data[0].get("volume"))
-                if vol is not None:
-                    market["volume"] = vol
+            tape = sum(
+                (_to_float(t.get("size")) or 0.0) * (_to_float(t.get("price")) or 0.0)
+                for t in resp.json()
+            )
+            market["volume"] = max(tape, market.get("volume") or 0.0)
         except Exception:
             pass
 
@@ -442,5 +467,6 @@ def _parse_market(raw: Dict, event: Dict, coin: str = "") -> Dict:
         "no_bid":       None,
         "last_update":  0.0,   # epoch of last WS price update (freshness guard)
         "volume":       _to_float(raw.get("volume")),
+        "liquidity":    _to_float(raw.get("liquidity")),  # resting book depth $
         "end_date":     raw.get("endDate", ""),
     }

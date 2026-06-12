@@ -7,6 +7,7 @@ import argparse
 import contextlib
 import logging
 import os
+import threading
 import time
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -569,9 +570,14 @@ def main() -> None:
                 if not kalshi_feed:
                     kalshi.refresh_prices(kalshi_markets)
 
-                # PolyMarket volume from Gamma REST (every VOL_EVERY seconds)
+                # PolyMarket volume/liquidity refresh (every VOL_EVERY seconds).
+                # Backgrounded: it now also sums the data-api trade tape (the
+                # only LIVE volume source — Gamma's field lags minutes), and a
+                # slow API must not stall the trade loop (edges live ~1s).
+                # In-place dict writes + the max() ratchet make overlap safe.
                 if vol_secs <= 0:
-                    poly.refresh_volumes(poly_markets)
+                    threading.Thread(target=poly.refresh_volumes,
+                                     args=(poly_markets,), daemon=True).start()
                     vol_secs = VOL_EVERY
 
                 # Settle fired pairs whose windows have closed (every SETTLE_EVERY s)

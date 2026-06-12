@@ -386,6 +386,9 @@ class ArbExecutor:
         self.min_age     = int(os.getenv("ARB_MIN_AGE_SECS", "40"))
         # Liquidity / freshness guards — never trade a thin or stale market.
         self.min_poly_vol   = float(os.getenv("ARB_MIN_POLY_VOLUME", "500"))    # USDC
+        # Poly book depth floor ($, Gamma `liquidity`). 0 = off. Volume answers
+        # "has anyone traded?"; this answers "is there anything to hit NOW?".
+        self.min_poly_liq   = float(os.getenv("ARB_MIN_POLY_LIQUIDITY", "0"))
         self.min_kalshi_vol = float(os.getenv("ARB_MIN_KALSHI_VOLUME", "100"))  # contracts
         self.max_staleness  = float(os.getenv("ARB_MAX_STALENESS", "15"))       # seconds
 
@@ -558,6 +561,13 @@ class ArbExecutor:
         poly_vol = poly.get("volume") or 0
         if poly_vol < self.min_poly_vol:
             return self._reject("illiquid_poly", f"${poly_vol:.0f} < ${self.min_poly_vol:.0f}")
+        # Book-depth guard — the direct "will my FAK find a counterparty?"
+        # signal (volume is history; liquidity is the book right now). None =
+        # not fetched yet (first ~30s of a window) → let the other guards rule.
+        poly_liq = poly.get("liquidity")
+        if self.min_poly_liq > 0 and poly_liq is not None and poly_liq < self.min_poly_liq:
+            return self._reject("illiquid_poly_book",
+                                f"${poly_liq:.0f} depth < ${self.min_poly_liq:.0f}")
         kalshi_vol = kalshi.get("volume") or 0
         if kalshi_vol < self.min_kalshi_vol:
             return self._reject("illiquid_kalshi", f"{kalshi_vol:.0f} < {self.min_kalshi_vol:.0f}")
