@@ -342,9 +342,15 @@ class ArbExecutor:
         # the remainder is canceled at the deadline. Trade-off vs taker: fewer
         # entries, each ~2× the net edge, plus adverse-selection risk borne by
         # the Poly hedge speed.
-        self.kalshi_maker    = (os.getenv("ARB_KALSHI_MAKER", "0").strip().lower()
-                                  in ("1", "true", "yes", "on")
-                                and self.order_mode == "kalshi_first")
+        self.kalshi_maker    = os.getenv("ARB_KALSHI_MAKER", "0").strip().lower() \
+                                 in ("1", "true", "yes", "on")
+        if self.kalshi_maker and self.order_mode != "kalshi_first":
+            # Maker mode REQUIRES kalshi-first semantics (the resting bid IS
+            # the lead). Silently ignoring the flag here once put a "maker"
+            # bot in full taker mode — force the mode and say so instead.
+            print(f"[ARB] ARB_KALSHI_MAKER=1 requires ARB_ORDER_MODE=kalshi_first "
+                  f"— forcing kalshi_first (was '{self.order_mode}')")
+            self.order_mode = "kalshi_first"
         self.maker_fee       = float(os.getenv("ARB_MAKER_FEE", "0"))
         self.maker_wait_secs = float(os.getenv("ARB_MAKER_WAIT_SECS", "20"))
         self.maker_improve   = float(os.getenv("ARB_MAKER_IMPROVE", "0.01"))
