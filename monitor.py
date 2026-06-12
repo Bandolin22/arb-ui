@@ -419,6 +419,8 @@ def main() -> None:
         )
         executor = ArbExecutor(poly_orders, kalshi_orders, dry_run=dry,
                                settlement=settlement)
+        # Feed realized results to the executor's daily circuit breaker.
+        settlement.on_result = executor.note_result
         mode = "[bold red]LIVE — real orders[/bold red]" if args.live else "[yellow]DRY-RUN (simulated)[/yellow]"
         size = (f"${executor.bet_usdc:.0f}/leg" if executor.bet_usdc > 0
                 else f"{executor.contracts} ct/leg")

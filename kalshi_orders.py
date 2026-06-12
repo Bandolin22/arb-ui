@@ -106,8 +106,11 @@ class KalshiOrderClient:
         count: int,           # number of contracts
         price_cents: int,     # limit price in cents (0–100)
         label: str = "",
+        post_only: bool = False,   # maker-only: reject instead of crossing
     ) -> Dict:
-        """Place a marketable limit BUY. Returns a result dict with status."""
+        """Place a marketable limit BUY. Returns a result dict with status.
+        With post_only=True the order can only REST (maker, no taker fee) —
+        the exchange rejects it if it would match immediately."""
         side = side.lower()
         assert side in ("yes", "no"), "side must be 'yes' or 'no'"
         price_cents = max(1, min(99, int(round(price_cents))))
@@ -120,6 +123,8 @@ class KalshiOrderClient:
             "count": int(count),
             "type": "limit",
         }
+        if post_only:
+            body["post_only"] = True
         body["yes_price" if side == "yes" else "no_price"] = price_cents
 
         tag = f"[kalshi {label}]".strip()

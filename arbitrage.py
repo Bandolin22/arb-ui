@@ -248,9 +248,19 @@ class ArbExecutor:
         # the final SAFE_SECS, the disagreement risk for this window is ~0 → raise
         # the one-sided cap to MAX_OPEN_SAFE so we can pile on safely. (The static
         # start-gap barely predicts splits; the live position does — verified.)
+        # MARGIN is now vol-aware: the value is the required $ distance AT 60s
+        # to close, scaled by √(secs_left/60) — BTC drift grows with √time, so a
+        # fixed margin that's safe at 60s is noise at 240s (the Jun-10 10:27
+        # boost at "$37 outside, 161s left" reversed and split for −$21).
+        # e.g. 120 → $120 needed at 60s, $197 at 160s, $254 at 270s.
         self.box_safe_margin   = float(os.getenv("ARB_BOX_SAFE_MARGIN", "0"))   # 0 = off
         self.box_safe_secs     = float(os.getenv("ARB_BOX_SAFE_SECS", "300"))
         self.box_max_open_safe = int(os.getenv("ARB_BOX_MAX_OPEN_SAFE", str(self.box_max_open)))
+        # Second, independent confirmation before boosting: BOTH venues' YES must
+        # already price the outcome BTC's position implies (≥ this on the matching
+        # side). BTC outside the band but prices near 0.5 = the market doesn't
+        # believe the move will hold → don't boost. 0 = skip this check.
+        self.box_safe_yes      = float(os.getenv("ARB_BOX_SAFE_YES", "0.80"))
         self._live_px: dict = {}        # coin → (price, fetched_ts) — short-TTL cache
         self._safe_logged: set = set()  # window keys already logged as "safe boost"
         # Panic-sell: in the final PANIC_SELL_SECS, if the two platforms' YES prices
@@ -260,6 +270,18 @@ class ArbExecutor:
         # a FAVORABLE split ($2) → hold. 0 = off. (e.g. 0.30 = a 30¢ adverse gap.)
         self.panic_sell_diff = float(os.getenv("ARB_PANIC_SELL_DIFF", "0"))
         self.panic_sell_secs = float(os.getenv("ARB_PANIC_SELL_SECS", "60"))
+        # Daily circuit breaker. Split-heavy days are autocorrelated — flat,
+        # choppy BTC stays flat and choppy (Jun 9 took 8 disagreement losses;
+        # halting after the 2nd would have saved ~75% of −$44). After either
+        # trigger, HALT new entries for the rest of the ET day (existing
+        # positions still hedge/panic-sell/settle normally). 0 = off.
+        self.day_max_disagree = int(os.getenv("ARB_DAY_MAX_DISAGREE", "2"))
+        self.day_max_loss     = float(os.getenv("ARB_DAY_MAX_LOSS", "0"))   # $/day
+        self.halted: bool = False        # day-scoped (unlike `paused`, which
+        self.halt_reason: str = ""       # auto-clears every window)
+        self._day_et: str = ""
+        self._day_pnl: float = 0.0
+        self._day_disagree: int = 0
         # Defensive box hedging: if a box is still one-sided this many seconds
         # before the window's end, buy the missing opposite legs. Done EARLY
         # (default 150s, not the last minute) because the final ~60s of a 15m
@@ -282,6 +304,17 @@ class ArbExecutor:
         # least this margin — they'll almost certainly settle the same, so keep
         # the profitable one-sided position instead of paying to hedge. 0 = always.
         self.box_hedge_margin = float(os.getenv("ARB_BOX_HEDGE_MARGIN", "0.15"))
+        # Gap-reversal EXIT: when the opposite pair turns profitable, SELL the
+        # held pair instead of BUYING the completing one. Locks (nearly) the
+        # same profit but RETURNS the capital now instead of parking ~$2/box to
+        # settlement — balance is the binding constraint (175 no_balance skips
+        # in 2 days). Attempted only while > box_force_secs remain, so a partial
+        # sell can still be defensively boxed later; falls back to buy-complete
+        # whenever the sell estimate is worse by more than EXIT_GIVEUP $/ct or
+        # the Poly leg won't sell. 0 = off (always buy-complete, old behavior).
+        self.box_exit_sell   = os.getenv("ARB_BOX_EXIT_SELL", "0").strip().lower() \
+                                 in ("1", "true", "yes", "on")
+        self.box_exit_giveup = float(os.getenv("ARB_BOX_EXIT_GIVEUP", "0.02"))
         self._box_force_ts: dict = {}   # window key → last hedge attempt
         self._hedge_locked: dict = {}   # window key → {"poly":n,"kalshi":n,"credited":n}
         self._box_opens: dict = {}      # window key → count of OPEN entries (cap churn)
@@ -299,6 +332,22 @@ class ArbExecutor:
         self.kalshi_market   = os.getenv("ARB_KALSHI_MARKET", "1").strip().lower() \
                                  not in ("0", "false", "no", "off")
         self.kalshi_max_slip = float(os.getenv("ARB_KALSHI_MAX_SLIP", "0.10"))
+        # MAKER mode for the Kalshi lead (kalshi_first only): REST a post-only
+        # bid one tick inside the spread instead of CROSSING the book. A maker
+        # fill pays ARB_MAKER_FEE (0 on Kalshi today) instead of the ~7% taker
+        # formula — the single biggest cost in the edge math — so the gate
+        # prices the Kalshi leg at our own bid with that fee. Fills are NOT
+        # guaranteed: the order rests up to ARB_MAKER_WAIT_SECS; every fill is
+        # hedged on Poly within one poll (Poly is the fast, ~free FAK leg) and
+        # the remainder is canceled at the deadline. Trade-off vs taker: fewer
+        # entries, each ~2× the net edge, plus adverse-selection risk borne by
+        # the Poly hedge speed.
+        self.kalshi_maker    = (os.getenv("ARB_KALSHI_MAKER", "0").strip().lower()
+                                  in ("1", "true", "yes", "on")
+                                and self.order_mode == "kalshi_first")
+        self.maker_fee       = float(os.getenv("ARB_MAKER_FEE", "0"))
+        self.maker_wait_secs = float(os.getenv("ARB_MAKER_WAIT_SECS", "20"))
+        self.maker_improve   = float(os.getenv("ARB_MAKER_IMPROVE", "0.01"))
         # Extra-aggressive buffer for the COMPLETING leg (the one placed SECOND
         # in kalshi_first / poly_first). Once the first leg has filled, the edge
         # is already banked — failing to complete costs an unwind round-trip or
@@ -392,9 +441,46 @@ class ArbExecutor:
         return None
 
     # ------------------------------------------------------------------
+    def _roll_day(self) -> None:
+        """Reset the daily circuit-breaker counters on an ET day change."""
+        today = clock.now_utc().astimezone(ET).strftime("%Y-%m-%d")
+        if today == self._day_et:
+            return
+        if self.halted:
+            self._log_event(f"[BREAKER] new ET day {today} — resuming "
+                            f"(was halted: {self.halt_reason})")
+        self._day_et = today
+        self._day_pnl = 0.0
+        self._day_disagree = 0
+        self.halted, self.halt_reason = False, ""
+
+    def note_result(self, pnl: float, agree: bool) -> None:
+        """Settlement callback: feed each realized result to the daily circuit
+        breaker. Trips → no NEW entries for the rest of the ET day (hedging,
+        panic-sell and settlement of existing positions continue)."""
+        self._roll_day()
+        self._day_pnl += pnl
+        if not agree and pnl < 0:
+            self._day_disagree += 1
+        if self.halted:
+            return
+        trip = ""
+        if 0 < self.day_max_disagree <= self._day_disagree:
+            trip = f"{self._day_disagree} disagreement losses today"
+        elif self.day_max_loss > 0 and self._day_pnl <= -self.day_max_loss:
+            trip = f"day P&L ${self._day_pnl:+.2f} breached −${self.day_max_loss:.2f}"
+        if trip:
+            self.halted, self.halt_reason = True, trip
+            self._log_event(f"[BREAKER] HALTED until next ET day — {trip} "
+                            f"(day P&L ${self._day_pnl:+.2f})")
+
+    # ------------------------------------------------------------------
     def evaluate(self, poly: Optional[Dict], kalshi: Optional[Dict]) -> Optional[Opportunity]:
         if not poly or not kalshi:
             return self._reject("no_market")
+        self._roll_day()
+        if self.halted:
+            return self._reject("halted", self.halt_reason)
 
         # YES mids decide direction; asks are the executable entry prices.
         poly_yes_mid   = poly.get("yes_price")
@@ -407,6 +493,18 @@ class ArbExecutor:
                     kalshi_yes_ask, kalshi_yes_bid):
             return self._reject("no_prices")
         kalshi_no_ask = round(1.0 - kalshi_yes_bid, 4)   # buy Kalshi NO ≈ 1 − yes_bid
+
+        # MAKER pricing: the Kalshi price we'd actually pay is our own resting
+        # bid (best bid + improve, capped 1¢ below the ask so post-only can
+        # never cross) — not ask + slip. The gate then sees maker economics;
+        # _pair_cost applies the maker fee instead of the taker formula.
+        if self.kalshi_maker:
+            kalshi_no_bid = round(1.0 - kalshi_yes_ask, 4)   # NO bid ≈ 1 − yes_ask
+            k_yes_maker = round(max(0.01, min(kalshi_yes_bid + self.maker_improve,
+                                              kalshi_yes_ask - 0.01)), 4)
+            k_no_maker  = round(max(0.01, min(kalshi_no_bid + self.maker_improve,
+                                              kalshi_no_ask - 0.01)), 4)
+            kalshi_yes_ask, kalshi_no_ask = k_yes_maker, k_no_maker
 
         # Direction is fixed by price: BUY YES on the lower-YES platform, BUY NO
         # on the higher-YES platform. (Which leg is lead vs cover is decided
@@ -669,6 +767,100 @@ class ArbExecutor:
                 f.write(line + "\n\n")
         except OSError:
             pass
+
+    def _sell_close(self, key, coin: str, poly: Dict, kalshi: Dict,
+                    exposed: int, opp, secs_left: float) -> bool:
+        """Gap-reversal EXIT: SELL the held one-sided pair instead of BUYING the
+        completing pair. True iff at least one pair was exited (False → caller
+        falls back to buy-completion, which carries no leg risk).
+
+        Economics: buy-completion locks (1 + opp.edge) extra value per contract
+        at settlement while parking the completion cost; selling realizes the
+        proceeds immediately and frees the entry capital too. Sell only when the
+        conservative proceeds estimate ≥ 1 + edge − box_exit_giveup.
+
+        Order safety mirrors _panic_sell: Poly sells FIRST (it's the leg that
+        can be unsellable before on-chain settlement) and the Kalshi sell is
+        capped at the Poly fill, so this can never over-unwind. A Kalshi
+        remainder that fails to sell keeps riding and is flagged (same
+        convention as panic-sell); since this only runs > box_force_secs out,
+        the defensive hedge pass can still box a flagged remainder later."""
+        n = abs(exposed)
+        if n < 1:
+            return False
+        if time.time() - self._box_force_ts.get(key, 0) < 3.0:   # shared throttle
+            return False
+        poly_yes_ask   = poly.get("yes_ask")
+        poly_no_ask    = poly.get("no_ask")
+        kalshi_yes_ask = kalshi.get("yes_ask")
+        kalshi_yes_bid = kalshi.get("yes_bid")
+        if None in (poly_yes_ask, poly_no_ask, kalshi_yes_ask, kalshi_yes_bid):
+            return False
+        if exposed > 0:        # holding Poly YES + Kalshi NO
+            direction, poly_tok, k_side = "PY_KN", poly.get("yes_token_id", ""), "no"
+            poly_bid = 1.0 - poly_no_ask          # YES bid ≈ 1 − NO ask
+            k_bid    = 1.0 - kalshi_yes_ask       # NO bid ≈ 1 − YES ask
+        else:                  # holding Poly NO + Kalshi YES
+            direction, poly_tok, k_side = "PN_KY", poly.get("no_token_id", ""), "yes"
+            poly_bid = 1.0 - poly_yes_ask
+            k_bid    = kalshi_yes_bid
+        # Conservative exit estimate: 1¢ inside each bid, Kalshi sell fee out.
+        k_min_c = max(1, min(99, int(round(k_bid * 100)) - 1))
+        p_min   = max(0.01, round(poly_bid - 0.01, 2))
+        k_fee   = estimate_fee_cents(k_min_c, n) / 100.0 / n
+        proceeds = p_min + k_min_c / 100.0 - k_fee            # $/contract
+        target   = 1.0 + opp.edge - self.box_exit_giveup      # buy-completion value
+        if proceeds < target:
+            self._reject("exit_worse",
+                         f"sell ≈${proceeds:.2f} < ${target:.2f}/ct — buy-completing")
+            return False
+
+        # 1) Poly first (the leg that may be unsellable) — FOK at our floor.
+        if self.dry_run:
+            poly_sold = n
+        else:
+            try:
+                p_res = self._poly.place_fok_sell(token_id=poly_tok, shares=float(n),
+                                                  min_price=p_min, label="exit")
+                poly_sold = int(math.floor(float(p_res.get("filled_size") or 0)))
+            except Exception:
+                poly_sold = 0
+        if poly_sold < 1:
+            return False       # nothing changed — buy-completion still available
+        self._box_force_ts[key] = time.time()
+
+        # 2) Kalshi capped at the Poly fill → never over-unwinds.
+        if self.dry_run:
+            k_sold = poly_sold
+        else:
+            try:
+                k_res = self._kalshi.place_market_sell(
+                    ticker=kalshi.get("ticker", ""), side=k_side, count=poly_sold,
+                    min_price_cents=k_min_c, label="exit")
+                k_sold = int(k_res.get("filled", 0))
+            except Exception:
+                k_sold = 0
+        residual = poly_sold - k_sold
+        box = self._box.get(key, {"PY_KN": 0, "PN_KY": 0})
+        box[direction] = max(0, box[direction] - poly_sold)
+        self._box[key] = box
+
+        ts = clock.now_utc().astimezone(ET).strftime("%Y-%m-%d %I:%M:%S %p ET")
+        warn = (f"  ⚠ {residual} {k_side.upper()} Kalshi unsold → rides (hedgeable later)"
+                if residual > 0 else "")
+        line = (f"[EXIT {coin}] {ts}  ({secs_left:.0f}s left)  gap reversed → SOLD "
+                f"{direction} ×{poly_sold} (poly ≥{p_min:.2f} / kalshi ≥{k_min_c}¢) "
+                f"≈ ${proceeds:.2f}/ct vs buy-complete ${1.0 + opp.edge:.2f}/ct "
+                f"— capital freed{warn}")
+        self.log_lines.insert(0, f"[EXIT {coin}] sold {direction} ×{poly_sold}"
+                                 + (f" ⚠{residual} K unsold" if residual > 0 else ""))
+        self.log_lines = self.log_lines[:30]
+        try:
+            with open("arb_trades.txt", "a", encoding="utf-8") as f:
+                f.write(line + "\n\n")
+        except OSError:
+            pass
+        return True
 
     def _hedge_box(self, key, coin: str, poly: Dict, kalshi: Dict,
                    exposed: int, secs_left: float, defensive: bool = True) -> None:
@@ -1075,15 +1267,33 @@ class ArbExecutor:
             return base
         lo, hi = (ps, ks) if ps <= ks else (ks, ps)        # the danger band
         outside = (btc - hi) if btc > hi else ((lo - btc) if btc < lo else 0.0)
-        if outside >= self.box_safe_margin:                # decisively out → safe
-            if key not in self._safe_logged:
-                self._safe_logged.add(key)
-                self._log_event(
-                    f"[SAFE-BOOST {coin.upper()}] BTC ${btc:,.0f} is ${outside:,.0f} "
-                    f"outside band [${lo:,.0f}–${hi:,.0f}], {secs_left:.0f}s left "
-                    f"→ split risk ~0 → box cap {base}→{self.box_max_open_safe}")
-            return self.box_max_open_safe
-        return base
+        # Vol-aware threshold: required distance grows with √(time left) — the
+        # margin value is calibrated to 60s-to-close (see __init__ comment).
+        need = self.box_safe_margin * math.sqrt(max(secs_left, 30.0) / 60.0)
+        if outside < need:
+            return base
+        # Independent confirmation: both venues must already price the outcome
+        # BTC's position implies. Above the band → close should be UP → both
+        # YES ≥ box_safe_yes; below → both YES ≤ 1 − box_safe_yes.
+        if self.box_safe_yes > 0:
+            py = poly.get("yes_price")
+            ky = kalshi.get("yes_mid")
+            if py is None or ky is None:
+                return base
+            if btc > hi:
+                confirmed = py >= self.box_safe_yes and ky >= self.box_safe_yes
+            else:
+                confirmed = py <= 1.0 - self.box_safe_yes and ky <= 1.0 - self.box_safe_yes
+            if not confirmed:
+                return base
+        if key not in self._safe_logged:
+            self._safe_logged.add(key)
+            self._log_event(
+                f"[SAFE-BOOST {coin.upper()}] BTC ${btc:,.0f} is ${outside:,.0f} "
+                f"outside band [${lo:,.0f}–${hi:,.0f}] (need ${need:,.0f} @ "
+                f"{secs_left:.0f}s left, prices confirm) "
+                f"→ split risk ~0 → box cap {base}→{self.box_max_open_safe}")
+        return self.box_max_open_safe
 
     def _eff_edge(self, poly: Dict, kalshi: Dict) -> float:
         """Required edge (ARB_EDGE) widened by the Poly/Kalshi START-price gap — a
@@ -1171,6 +1381,140 @@ class ArbExecutor:
             kalshi_res, kfilled = {"status": f"ERROR ({e})", "filled": 0}, 0
         return poly_res, poly_shares, kalshi_res, kfilled
 
+    # ── Kalshi MAKER mode (post-only lead, hedge-on-fill) ─────────────
+    def _place_kalshi_maker(self, key, coin: str, poly: Dict, kalshi: Dict, opp,
+                            poly_leg: Leg, kalshi_leg: Leg, qty: int,
+                            trade_id: str) -> Dict:
+        """Rest the Kalshi lead post-only at the gate's maker price (leg.ask).
+        Immediate full fill → hedge synchronously; resting → hand off to the
+        watcher (hedge per fill, cancel remainder at deadline). Returns the
+        execute()-style result dict; bookkeeping for async fills happens in
+        _credit_maker_pair, NOT in execute()'s reconcile."""
+        px_c = max(1, min(99, int(round(kalshi_leg.ask * 100))))
+        res = self._kalshi.place_limit_buy(
+            ticker=kalshi_leg.ticker, side=kalshi_leg.side, count=qty,
+            price_cents=px_c, label="maker lead", post_only=True)
+        status = res.get("status", "?")
+        filled = int(res.get("filled", 0))
+        secs_left = self._secs_to_close(poly, kalshi)
+
+        self._record_entry(trade_id, coin, opp, qty,
+                           {"status": "PENDING (hedges each maker fill)"}, res,
+                           f"maker: bid {px_c}¢ post-only, wait ≤{self.maker_wait_secs:.0f}s")
+
+        if status == "DRY-RUN" or filled >= qty:
+            # Filled at once (post-only normally can't, but the book can move
+            # between gate and order) → hedge synchronously.
+            n = self._maker_hedge_fill(key, coin, poly, kalshi, opp, poly_leg,
+                                       kalshi_leg, filled if filled >= 1 else qty,
+                                       trade_id)
+            return {"poly": {"status": f"PLACED ({n} pairs hedged)"}, "kalshi": res,
+                    "filled": n, "trade_id": trade_id}
+        if not res.get("order_id"):
+            # Rejected / failed / crossed-and-killed — nothing resting, no leg on.
+            return {"poly": {"status": "SKIPPED (maker order not resting)"},
+                    "kalshi": res, "filled": 0, "trade_id": trade_id}
+
+        self._maker_watch(key, coin, poly, kalshi, opp, poly_leg, kalshi_leg,
+                          qty, res["order_id"], trade_id, secs_left)
+        return {"poly": {"status": "PENDING (maker watch)"}, "kalshi": res,
+                "filled": 0, "trade_id": trade_id}
+
+    def _maker_hedge_fill(self, key, coin: str, poly: Dict, kalshi: Dict, opp,
+                          poly_leg: Leg, kalshi_leg: Leg, n: int,
+                          trade_id: str) -> int:
+        """Hedge `n` freshly-filled Kalshi maker contracts on Poly (completing
+        FAK). Credits the matched pairs; any contracts the Poly leg missed are
+        unwound immediately (sold back) so no naked Kalshi survives. Returns
+        the matched count; every one of the `n` is either credited or unwound."""
+        try:
+            pres, pshares = self._place_leg(poly_leg, n, completing=True)
+        except Exception as e:
+            pres, pshares = {"status": f"ERROR ({e})"}, 0.0
+        pf = int(math.floor(pshares))
+        matched = min(pf, n)
+        if matched >= 1:
+            self._credit_maker_pair(key, coin, poly, kalshi, opp, matched,
+                                    trade_id, pres)
+        if n - matched >= 1:
+            self._unwind_naked_kalshi(coin, kalshi_leg, n - matched, pf, n)
+        return matched
+
+    def _credit_maker_pair(self, key, coin: str, poly: Dict, kalshi: Dict, opp,
+                           n: int, trade_id: str, poly_res: Dict) -> None:
+        """Bookkeeping for `n` maker-hedged pairs — the async twin of the
+        credit block at the end of execute(): box tally, per-window caps,
+        settlement record, ledger line."""
+        if self.box_mode:
+            box = self._box.setdefault(key, {"PY_KN": 0, "PN_KY": 0})
+            box[opp.direction] += n
+        self._completed_pairs += 1
+        self._orders_by_window[key] = self._orders_by_window.get(key, 0) + 1
+        self._bal_ts = 0.0
+        if self._settlement is not None:
+            self._settlement.record_entry(
+                poly, kalshi, opp, lead_qty=n, cover_qty=n,
+                trade_id=trade_id, coin=coin,
+                poly_status=poly_res.get("status", "?"),
+                kalshi_status="MAKER-FILLED")
+        kleg = opp.lead if opp.lead.platform == "kalshi" else opp.cover
+        pfill = _poly_fill_price(poly_res)
+        pstr = f"{pfill:.2f}" if pfill is not None else "?"
+        ts = clock.now_utc().astimezone(ET).strftime("%Y-%m-%d %I:%M:%S %p ET")
+        line = (f"[MAKER-FILL #{trade_id}] {ts} | {coin} | {n} ct | kalshi maker "
+                f"{kleg.side} @ {kleg.ask:.2f} (maker fee) + poly hedge @ {pstr} "
+                f"→ pair locked")
+        self.log_lines.insert(0, f"[MAKER-FILL #{trade_id}] {coin} ×{n}")
+        self.log_lines = self.log_lines[:30]
+        try:
+            with open("arb_trades.txt", "a", encoding="utf-8") as f:
+                f.write(line + "\n\n")
+        except OSError:
+            pass
+
+    def _maker_watch(self, key, coin: str, poly: Dict, kalshi: Dict, opp,
+                     poly_leg: Leg, kalshi_leg: Leg, qty: int, order_id: str,
+                     trade_id: str, secs_left: Optional[float]) -> None:
+        """Watch a resting post-only Kalshi lead: hedge every new fill on Poly
+        within one poll, cancel the remainder at the deadline (never closer
+        than ~30s to the window close), then run one final poll to catch a
+        fill that raced the cancel."""
+        horizon = (secs_left - 30.0) if secs_left is not None else self.maker_wait_secs
+        deadline = time.time() + max(3.0, min(self.maker_wait_secs, horizon))
+
+        def loop():
+            hedged = 0          # kalshi fills already hedged or unwound
+            cancelled = False
+            while True:
+                try:
+                    f = self._kalshi.order_filled_count(kalshi_leg.ticker, order_id, qty)
+                except Exception:
+                    f = None
+                filled = hedged if f is None else max(hedged, min(int(f), qty))
+                if filled > hedged:
+                    # All new fills are consumed: matched → credited, the rest
+                    # unwound inside _maker_hedge_fill. Never re-processed.
+                    self._maker_hedge_fill(key, coin, poly, kalshi, opp,
+                                           poly_leg, kalshi_leg,
+                                           filled - hedged, trade_id)
+                    hedged = filled
+                if cancelled:
+                    if hedged < 1:
+                        self._log_event(f"[MAKER {coin}] #{trade_id} no fill in "
+                                        f"{self.maker_wait_secs:.0f}s — canceled")
+                    break
+                if time.time() >= deadline:
+                    try:
+                        self._kalshi.cancel_order(order_id)
+                    except Exception:
+                        pass
+                    cancelled = True          # one last poll catches a race fill
+                    time.sleep(1.0)
+                    continue
+                time.sleep(max(1.0, self.unwind_wait_poll))
+
+        threading.Thread(target=loop, daemon=True).start()
+
     # ------------------------------------------------------------------
     def execute(self, opp: Opportunity, poly: Dict, kalshi: Dict) -> Dict:
         """Place both legs per ARB_ORDER_MODE (parallel | kalshi_first | poly_first),
@@ -1192,12 +1536,19 @@ class ArbExecutor:
             opp_dir = "PN_KY" if opp.direction == "PY_KN" else "PY_KN"
             net_opp = box[opp_dir] - box[opp.direction]   # outstanding opposite exposure
             if net_opp > 0:
-                # Gap reversed → COMPLETE the box. Route through the unified hedge
-                # path so it shares `locked` state with the near-expiry hedge
-                # (no double-buy) and gets the same per-leg guards (no overbuy on
-                # a cheap Poly leg). defensive=False → complete fully for profit.
+                # Gap reversed → realize the locked profit. Preferred: SELL the
+                # held pair (same profit, capital back NOW — see box_exit_sell);
+                # fallback / default: COMPLETE the box by buying the opposite
+                # pair, routed through the unified hedge path so it shares
+                # `locked` state with the near-expiry hedge (no double-buy) and
+                # gets the same per-leg guards. defensive=False → complete fully.
                 exposed = box["PY_KN"] - box["PN_KY"]
                 secs = self._secs_to_close(poly, kalshi) or 9999
+                if (self.box_exit_sell and secs > self.box_force_secs
+                        and self._sell_close(key, coin, poly, kalshi, exposed, opp, secs)):
+                    return {"poly": {"status": "box-exit (held pair SOLD — see EXIT log)"},
+                            "kalshi": {"status": "box-exit"},
+                            "filled": 0, "trade_id": trade_id}
                 self._hedge_box(key, coin, poly, kalshi, exposed, secs, defensive=False)
                 return {"poly": {"status": "box-complete (see HEDGE log)"},
                         "kalshi": {"status": "box-complete"},
@@ -1249,6 +1600,14 @@ class ArbExecutor:
         # every tick — capped at ARB_MAX_ORDERS attempts per window.
         if self.box_mode:
             self._box_opens[key] = self._box_opens.get(key, 0) + 1
+
+        # MAKER path: rest the Kalshi lead post-only and hedge each fill on Poly
+        # as it lands (async watcher). Bookkeeping happens per fill in the
+        # watcher; return EARLY so the standard reconcile below can't sweep
+        # (cancel) our own deliberately-resting order.
+        if self.kalshi_maker:
+            return self._place_kalshi_maker(key, coin, poly, kalshi, opp,
+                                            poly_leg, kalshi_leg, qty, trade_id)
 
         # Place BOTH legs per ARB_ORDER_MODE (parallel | kalshi_first | poly_first):
         #   parallel     — fire together (no inter-leg drift; most reliable "buy both")
@@ -1685,7 +2044,13 @@ class ArbExecutor:
         ACTUAL fee (rounded up to whole cents). Single source of truth for cost,
         used by the edge gate, the trade log, and settlement P&L."""
         kalshi_ask = yes_leg.ask if yes_leg.platform == "kalshi" else no_leg.ask
-        fee = estimate_fee_cents(int(round(kalshi_ask * 100)), qty) / 100.0
+        if self.kalshi_maker:
+            # Maker fill: no taker formula. ARB_MAKER_FEE flat rate (0 today),
+            # same p(1−p) shape if ever nonzero, rounded up like Kalshi does.
+            fee = (math.ceil(self.maker_fee * qty * kalshi_ask * (1 - kalshi_ask) * 100) / 100.0
+                   if self.maker_fee > 0 else 0.0)
+        else:
+            fee = estimate_fee_cents(int(round(kalshi_ask * 100)), qty) / 100.0
         return round(qty * yes_leg.ask + qty * no_leg.ask + fee, 4)
 
     # ------------------------------------------------------------------
@@ -1697,6 +2062,8 @@ class ArbExecutor:
         if platform == "poly":
             base = self.slippage
         else:
+            if self.kalshi_maker and not completing:
+                return 0.0          # maker lead pays exactly its posted bid
             base = self.kalshi_max_slip if self.kalshi_market else self.slippage
         return max(base, self.cover_slippage) if completing else base
 

@@ -52,6 +52,9 @@ class SettlementTracker:
                                        "Accept": "application/json"})
         self._pending: List[Dict] = []
         self._load_pending()
+        # Optional callback fired on every settled pair: on_result(pnl, agree).
+        # Wired by the monitor to the executor's daily circuit breaker.
+        self.on_result = None
 
         # Running stats
         self.settled       = 0
@@ -152,6 +155,11 @@ class SettlementTracker:
         agree = (poly_out == kalshi_out)
         if not agree:
             self.disagreed += 1
+        if self.on_result is not None:
+            try:
+                self.on_result(pnl, agree)
+            except Exception:
+                pass
 
         ts  = clock.now_utc().astimezone(ET).strftime("%m-%d %H:%M ET")
         tag = "WIN " if pnl > 0 else "LOSS"
