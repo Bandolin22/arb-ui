@@ -1,0 +1,12 @@
+node_modules/
+frontend/dist/
+backend/arb.db
+backend/arb.db-wal
+backend/arb.db-shm
+backend/.venv/
+__pycache__/
+.DS_Store
+backend/sampler.log
+backend/.kalshi_key.pem
+backend/trader.log
+backend/trader_errors.log
